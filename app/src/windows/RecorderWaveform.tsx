@@ -14,8 +14,12 @@ export function RecorderWaveform({level,receivedAt}:{level:number;receivedAt?:nu
   for(let index=historyChanged?0:WAVEFORM_BARS-1;index<WAVEFORM_BARS;index++){
    const bar=bars.current[index];if(!bar)continue;
    const value=!reduce.current&&index===WAVEFORM_BARS-1?next.envelope:next.history[index];
-   const transform=`scaleY(${waveformScale(value).toFixed(4)})`;
-   if(bar.style.transform!==transform)bar.style.transform=transform;
+   const scale=Number(waveformScale(value).toFixed(4)),transform=`scaleY(${scale})`;
+   if(bar.style.transform!==transform){
+    bar.style.transform=transform;
+    // Counteract vertical scaling so each 3px bar ends in round caps, even at rest.
+    bar.style.borderRadius=`50% / ${(1.5/scale).toFixed(2)}px`;
+   }
   }
   frame.current=waveformQuiet(next,sample.current,now)?0:requestAnimationFrame(animate.current);
  };

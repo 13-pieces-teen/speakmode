@@ -72,6 +72,13 @@ def check(browser, recorder, motion="reduce"):
     assert not any(name.startswith(excluded) for name in assets), assets
 
     if recorder:
+        # The transparent gutter is part of the native window, not a white canvas.
+        assert page.evaluate("""[document.documentElement, document.body, document.querySelector('#root > .radix-themes')]
+          .every(el=>getComputedStyle(el).backgroundColor==='rgba(0, 0, 0, 0)')""")
+        toolbar = page.locator(".recorder-toolbar")
+        assert toolbar.evaluate("el=>[el.offsetWidth,el.offsetHeight]") == [274, 48]
+        expect(toolbar.locator(".recorder-live-dot")).to_be_visible()
+        expect(toolbar.locator(".recorder-level-bars span:visible")).to_have_count(13)
         page.evaluate("caption('实时字幕',1)")
         strip = page.locator(".recorder-caption-viewport")
         expect(strip).to_have_text("实时字幕")
@@ -91,7 +98,7 @@ def check(browser, recorder, motion="reduce"):
         page.evaluate("""() => {
           const session=window.mockSession;
           session.captions=Array.from({length:20},(_,i)=>({id:i?'c'+i:'a',captureOrder:i,
-              text:'句'+i+'。',revision:3,final:i<19}));
+              text:'第'+i+'段字幕。句'+i+'。',revision:3,final:i<19}));
           emit('session',session);
           session.captions[19]={...session.captions[19],text:'末句更新',revision:4};
           emit('session',{...session,captionStart:19,captions:session.captions.slice(19)});
@@ -99,17 +106,36 @@ def check(browser, recorder, motion="reduce"):
         }""")
         expect(strip).to_contain_text("末句更新")
         expect(strip.locator(".recorder-caption-segment")).to_have_count(8)
+        # Wait for the follow transition and check that the chevron doesn't hide the newest glyph.
+        page.wait_for_function("""() => {
+          const rect=s=>document.querySelector('.recorder-caption-'+s).getBoundingClientRect();
+          return Math.abs(rect('track').right-rect('line').right)<1 && rect('line').right<rect('chevron').left;
+        }""")
         strip.click()
         expect(strip.locator(".recorder-caption-segment")).to_have_count(20)
         expect(strip).to_contain_text("句0。")
+        line = strip.locator(".recorder-caption-line")
+        strip.press("End")
+        assert line.evaluate("el=>el.scrollTop>0 && el.scrollTop+el.clientHeight>=el.scrollHeight-1")
+        strip.press("Home")
+        assert line.evaluate("el=>el.scrollTop") == 0
         page.evaluate("""() => {
           const session=window.mockSession;
           session.captions.push({id:'c20',text:'追加一句',revision:1,final:false,captureOrder:20});
           emit('session',{...session,captionStart:20,captions:session.captions.slice(20)});
         }""")
         expect(strip).not_to_contain_text("追加一句")
+        expect(page.locator(".recorder-caption-reading")).to_have_attribute("data-unread", "true")
         page.get_by_role("button", name="返回实时").click()
         expect(strip).to_contain_text("追加一句")
+        # Reading an expanded caption pauses following. Escape resumes without
+        # losing keyboard focus, including before any new captions arrive.
+        strip.press("Enter")
+        expect(strip).to_have_attribute("aria-expanded", "true")
+        expect(page.get_by_role("button", name="返回实时")).to_be_visible()
+        strip.press("Escape")
+        expect(strip).to_be_focused()
+        expect(page.locator(".recorder-caption")).to_have_attribute("data-following", "true")
         assert not page.evaluate("ledger.some(x=>x.name==='state.snapshot')")
         for number, bad in enumerate([{"captionStart": 45}, {"captionStart": 20, "asrAttemptId": "wrong"}], 1):
             page.evaluate("""bad => {
@@ -125,6 +151,12 @@ def check(browser, recorder, motion="reduce"):
         menu = page.get_by_role("menu")
         expect(menu).to_be_visible()
         expect(menu.get_by_role("menuitemradio").first).to_be_focused()
+        assert menu.evaluate("""el=>{
+          const r=el.getBoundingClientRect(), bar=document.querySelector('.recorder-toolbar').getBoundingClientRect();
+          const options=el.querySelector('.recorder-mode-options');
+          return r.top>=0 && r.bottom<=bar.top && Math.abs(r.left-bar.left)<1 && r.width===bar.width
+            && options.clientHeight>=options.scrollHeight;
+        }""")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
         expect(menu).to_have_count(0)
@@ -134,6 +166,7 @@ def check(browser, recorder, motion="reduce"):
         expect(menu).to_have_count(0)
         expect(page.locator(".recorder-phase")).to_have_text("正在取消")
         expect(page.locator(".recorder-finish")).to_have_count(0)
+        expect(page.locator(".recorder-live-dot,.recorder-level-bars")).to_have_count(0)
         ledger = page.evaluate("ledger")
         assert sum(item["name"] == "session.captionRendered" for item in ledger) == 1
         chosen = [item["payload"] for item in ledger if item["name"] == "session.selectMode"]

@@ -88,6 +88,7 @@ BRIDGE = r"""
    if(name==='update.status')return {currentVersion:'0.0.0-demo',state:'idle'};
    if(name==='audio.listDevices')return [];
    if(name==='personalization.get')return {version:0,enabled:false,globalHabits:'',profiles:[]};
+   if(name==='usage.activity')return {days:copy(fixture.activityDays||[])};
    if(name==='usage.today')return {...copy(fixture.snapshot.usage),date:new Date().toLocaleDateString('sv-SE')};
    if(name==='history.list')return {items:[summary()],total:1,nextCursor:null};
    if(name==='history.get') {if(payload.sessionId!==fixture.detail.session.id)throw new Error('Unknown synthetic history ID');return copy(fixture.detail);}

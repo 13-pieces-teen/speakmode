@@ -73,11 +73,11 @@ export function HomeModePicker({ value, onChange, onManage, onPersonalization }:
       if (!next || !pendingRef.current) setOpen(next);
     }}>
       <DropdownMenu.Trigger>
-        <button type="button" className="home-mode-trigger" disabled={!catalog.sessionAvailable}
-          aria-disabled={!catalog.sessionAvailable || busy} aria-describedby={statusId}
+        <button type="button" className="home-mode-trigger" title={currentName}
+          aria-disabled={busy} aria-describedby={statusId}
           aria-label={`场合：${currentName}，更改用于下一次口述`}>
-          <span className="home-mode-trigger-label">场合</span>
-          <span className="home-mode-trigger-value"><ModeIcon mode={value} /><strong>{currentName}</strong></span>
+          <ModeIcon mode={value} /><span className="home-mode-trigger-label">场合</span>
+          <span className="home-mode-trigger-value"><strong>{currentName}</strong></span>
           <ChevronDownIcon className="home-mode-chevron" aria-hidden="true" />
         </button>
       </DropdownMenu.Trigger>
@@ -97,7 +97,7 @@ export function HomeModePicker({ value, onChange, onManage, onPersonalization }:
           <DropdownMenu.Item className="home-mode-retry" disabled={busy || !catalog.sessionAvailable}
             onSelect={event => { event.preventDefault(); void choose(error.mode); }}>重新尝试</DropdownMenu.Item>
         </div>}
-        <DropdownMenu.Label className="home-mode-note">用于下一次口述</DropdownMenu.Label>
+        <DropdownMenu.Label className="home-mode-note">{catalog.sessionAvailable ? '用于下一次口述' : '在桌面应用中切换场合'}</DropdownMenu.Label>
         <DropdownMenu.Item className="home-mode-manage" disabled={busy} onSelect={onManage}>
           管理场合<ArrowRightIcon aria-hidden="true" />
         </DropdownMenu.Item>

@@ -55,6 +55,7 @@ def fixture():
     data["details"] = details
     data["detail"] = details[0]
     snap = data["snapshot"]
+    snap["preferences"]["appWriting"] = dict(enabled=True, overrides=[], inputContextEnabled=False, excludedApplications=[], outputLanguage="asSpoken")
     snap["usage"] = {"date": "2026-10-09", "count": 28, "sourceCharCount": 12864, "captureDurationMs": 2074000}
     snap["devices"] = [{"id": "ui-microphone", "name": "USB 桌面麦克风（合成设备）", "isDefault": True, "available": True}]
     snap["provider"]["config"].update(provider="synthetic", region="beijing", asrModel="synthetic-asr", rewriteModel="synthetic-rewrite")
@@ -77,10 +78,23 @@ BRIDGE = r"""
   const {name,payload}=args.request;ledger.push({name,payload:copy(payload)});
   if(name==='state.snapshot')return copy(fixture.snapshot);
   if(name==='usage.today'){const now=new Date(),date=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;return {...copy(fixture.snapshot.usage),date};}
+  if(name==='usage.activity'){
+    if(fixture.failActivity){fixture.failActivity=false;throw new Error('Synthetic calendar error');}
+    if(fixture.activityDays)return {days:copy(fixture.activityDays)};
+    const count=fixture.snapshot.usage.count;
+    return {days:count?[{date:new Date().toLocaleDateString('sv-SE'),count}]:[]};
+  }
   if(name==='usage.total'){const {date,...totals}=fixture.snapshot.usage;return copy(totals);}
+  if(name==='personalization.get')return {version:1,enabled:false,activeProfileId:null,profiles:[],sceneOverrides:[],
+    preferences:{sentenceStyle:'default',tone:'natural',keepEnglishTerms:false,fewerCourtesies:false,paragraphs:false,lists:false}};
+  if(name==='update.status')return {currentVersion:'0.0.0-qa',state:'idle'};
   if(name==='audio.listDevices')return copy(fixture.snapshot.devices);
   if(name==='history.list'){if(window.__speakmodeQA.delayHistory)await new Promise(resolve=>window.__speakmodeQA.pendingHistory.push(resolve));const items=fixture.details.filter(d=>!payload.query||JSON.stringify(d).includes(payload.query)).map(summary);return {items,total:items.length,nextCursor:null};}
   if(name==='history.get'){const d=fixture.details.find(d=>d.session.id===payload.sessionId);if(!d)throw new Error('Unknown synthetic ID');return copy(d);}
+  if(name==='result.copy'&&window.__speakmodeQA.holdCopy) {
+   await new Promise((_,reject)=>{window.__speakmodeQA.rejectCopy=()=>reject(new Error('合成剪贴板错误'));});
+  }
+  if(name==='session.start')return {state:'starting',sessionId:'ui-synthetic-session',generation:1};
   if(name==='result.copy'||name==='window.resizeRecorder'||name==='app.showMain')return null;
   if(name==='preferences.update'){
    if(window.__speakmodeQA.delayPreference)await new Promise(resolve=>window.__speakmodeQA.pendingPreference.push(resolve));
@@ -88,7 +102,7 @@ BRIDGE = r"""
    if(payload.expectedVersion!==fixture.snapshot.preferences.version)throw new Error('Synthetic stale preference version');
    Object.assign(fixture.snapshot.preferences,payload.patch);fixture.snapshot.preferences.version++;fixture.snapshot.sequence++;return null;
   }
-  if(name==='mode.setDefault'){fixture.snapshot.preferences.defaultModeId=payload.modeId;fixture.snapshot.preferences.version++;fixture.snapshot.sequence++;return null;}
+  if(name==='mode.setDefault'){fixture.snapshot.preferences.defaultModeId=payload.modeId;fixture.snapshot.preferences.version++;fixture.snapshot.sequence++;return copy(fixture.snapshot.preferences);}
   if(name==='dictionary.list')return copy(fixture.snapshot.dictionary);
   if(name==='dictionary.delete'){const d=fixture.snapshot.dictionary;if(payload.expectedVersion!==d.version)throw new Error('Synthetic stale dictionary');d.entries=d.entries.filter(e=>e.id!==payload.entryId);d.version++;return copy(d);}
   if(name==='history.rewrite'){await new Promise(resolve=>window.__speakmodeQA.pendingRewrite.push(resolve));const d=fixture.details.find(d=>d.session.id===payload.sessionId);return {...copy(d.output),id:payload.runId,baseRevisionId:payload.baseRevisionId,creationReason:'history'};}
@@ -183,14 +197,172 @@ def acceptance(browser, args, rows, errors, external):
     def nav(page):
         nav=page.get_by_role("navigation",name="主导航")
         buttons=nav.get_by_role("button")
-        assert buttons.count()==5
+        expect(buttons).to_have_text(["首页","历史记录","场合","词典","个性化","设置"])
         boxes=[b.bounding_box() for b in buttons.all()]
         assert max(b["y"] for b in boxes)-min(b["y"] for b in boxes)<2,boxes
         assert max(b["width"] for b in boxes)-min(b["width"] for b in boxes)<2,boxes
         nav.get_by_role("button",name="历史记录",exact=True).click()
         expect(page.get_by_role("heading",name="历史记录",exact=True)).to_be_visible()
         return {"navigationBoxes":boxes}
-    case("narrow-navigation-five-columns",nav,720,640)
+    case("narrow-navigation-six-columns",nav,720,640)
+
+    def preferences(page):
+        home = page.locator(".main-nav").get_by_role("button", name="首页")
+        for selector, section in [(".home-shortcut", "recording"), (".home-delivery", "output")]:
+            page.locator(selector).click()
+            expect(page.locator(f"#settings-{section} h2").first).to_be_focused()
+            expect(page.locator(f"#settings-{section} h2").first).to_be_in_viewport(ratio=1)
+            home.click()
+        page.locator(".input-preferences").click()
+        page.get_by_role("button", name="修改输入设置").click()
+        expect(page.locator("#settings-recording h2").first).to_be_focused()
+        expect(page.get_by_role("combobox", name="麦克风", exact=True)).to_be_in_viewport()
+        return {"shortcut": "recording", "delivery": "output", "microphone": "recording"}
+    case("home-preference-navigation", preferences, 720, 560)
+
+    def rail_links(page):
+        home = page.locator(".main-nav").get_by_role("button", name="首页")
+        desktop = json.loads((ROOT / "app/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+        expect(page.locator(".home-version")).to_contain_text("v" + desktop["version"])
+        for action, target in [(".home-lexicon", ".dictionary-page"), (".home-writing", ".personalization-page"),
+                               (".home-version button", "#settings-updates h2")]:
+            page.locator(action).click()
+            expect(page.locator(target)).to_be_in_viewport()
+            if target.startswith("#"):
+                expect(page.locator(target)).to_be_focused()
+            home.click()
+        return {"railLinks": 3}
+    case("home-rail-links", rail_links, 1220, 820)
+
+    def calendar(page):
+        grid = page.get_by_role("grid", name="每天的口述次数")
+        expect(grid).to_be_visible()
+        expect(grid.get_by_role("row")).to_have_count(7)
+        expect(page.locator(".activity-totals dd")).to_have_text(["3天", "0天", "2天"])
+        earlier = page.get_by_role("button", name="查看较早的口述活动")
+        later = page.get_by_role("button", name="查看较新的口述活动")
+        expect(earlier).to_be_enabled()
+        expect(later).to_be_disabled()
+        grid.focus()
+        grid.press("ArrowLeft")
+        expect(page.locator(".activity-foot")).to_contain_text("口述 0 次")
+        earlier.click()
+        expect(later).to_be_enabled()
+        later.click()
+        expect(later).to_be_disabled()
+        page.get_by_role("button", name="累计", exact=True).click()
+        expect(page.locator(".activity-totals dd")).to_have_text(["3天", "0天", "2天"])
+        assert page.evaluate("window.__speakmodeQA.ledger.filter(r=>r.name==='usage.activity').length") == 1
+        return {"activeDays": 3, "calendarReadCount": 1}
+    timeline = fixture()
+    timeline["activityDays"] = [{"date": date, "count": 2} for date in ("2020-03-02", "2020-03-03", "2020-04-18")]
+    case("usage-activity-navigation", calendar, 1220, 820, timeline)
+
+    def retry_calendar(page):
+        activity = page.locator(".usage-activity")
+        expect(activity).to_contain_text("暂时无法读取")
+        activity.get_by_role("button", name="重新读取").click()
+        expect(activity.get_by_role("grid")).to_be_visible()
+        expect(activity.locator(".activity-totals dd")).to_have_text(["1天", "1天", "1天"])
+        return {"calendarRecovered": True}
+    case("usage-activity-retry", retry_calendar, 720, 560, dict(fixture(), failActivity=True))
+
+    def configure(page):
+        button = page.get_by_role("button", name="配置云端服务", exact=True)
+        heading = page.locator("#settings-provider h2").first
+        button.click()
+        expect(heading).to_be_focused()
+        page.get_by_role("navigation", name="设置分类").get_by_role("button", name="录音与输入").click()
+        expect(page.locator("#settings-recording h2").first).to_be_focused()
+        button.click()
+        expect(heading).to_be_focused()
+        expect(heading).to_be_in_viewport(ratio=1)
+        assert not page.evaluate("window.__speakmodeQA.ledger.some(r=>r.name==='session.start')")
+        return {"setupLink": "provider", "startedSession": False}
+    unconfigured = fixture()
+    unconfigured["snapshot"]["provider"]["configured"] = False
+    case("unconfigured-provider-navigation", configure, 720, 560, unconfigured)
+
+    def keyboard_select(page):
+        page.locator(".home-shortcut").click()
+        mic = page.get_by_role("combobox", name="麦克风", exact=True)
+        mic.press("Enter")
+        expect(page.get_by_role("listbox")).to_be_visible()
+        page.keyboard.press("End")
+        expect(page.get_by_role("option", name="USB 桌面麦克风")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(mic).to_contain_text("USB 桌面麦克风")
+        expect(mic).to_be_focused()
+        expect(mic).to_have_attribute("aria-expanded", "false")
+        return {"keyboardSelected": mic.inner_text()}
+    case("settings-keyboard-save", keyboard_select)
+
+    def copy_fallback(page):
+        page.evaluate("window.__speakmodeQA.holdCopy=true")
+        button = page.get_by_role("button", name="复制结果", exact=True)
+        button.press("Enter")
+        expect(button).to_have_attribute("aria-busy", "true")
+        page.keyboard.press("Enter")
+        assert page.evaluate("window.__speakmodeQA.ledger.filter(r=>r.name==='result.copy').length") == 1
+        page.evaluate("window.__speakmodeQA.rejectCopy()")
+        manual = page.get_by_role("textbox", name="需要复制的结果")
+        expect(manual).to_be_focused()
+        assert manual.evaluate("e=>e.selectionStart===0 && e.selectionEnd===e.value.length && e.value.length>0")
+        manual.press("Escape")
+        expect(button).to_be_focused()
+        expect(manual).to_have_count(0)
+        return {"duplicateRequestBlocked": True, "manualCopySelected": True}
+    case("copy-fallback", copy_fallback, 720, 560)
+
+    def returning_home(page):
+        nav = page.locator(".main-nav")
+        history = nav.get_by_role("button", name="历史记录")
+        history.click()
+        search = page.get_by_role("searchbox", name="搜索口述记录")
+        expect(search).to_be_visible()
+        page.keyboard.press("Control+f")
+        expect(search).to_be_focused()
+        search.fill("下一轮用户测试")
+        expect(page.locator(".history-record-list button")).to_have_count(1)
+        search.press("Enter")
+        expect(page.locator(".history-detail")).to_be_visible()
+        history.click()
+        expect(search).to_be_visible()
+        page.evaluate("window.__speakmodeQA.delayHistory=true")
+        nav.get_by_role("button", name="首页").click()
+        page.wait_for_function("window.__speakmodeQA.pendingHistory.length===1")
+        expect(page.locator(".home-read-state")).to_be_visible()
+        expect(page.locator(".latest-card .copy-primary")).to_have_count(0)
+        page.evaluate("window.__speakmodeQA.pendingHistory.splice(0).forEach(f=>f())")
+        button = page.get_by_role("button", name="复制结果", exact=True)
+        expect(button).to_be_in_viewport(ratio=1)
+        page.get_by_role("button", name="展开全文", exact=True).click()
+        page.get_by_role("button", name="收起全文", exact=True).click()
+        expect(button).to_be_in_viewport(ratio=1)
+        button.click()
+        expect(button).to_contain_text("已复制")
+        assert page.evaluate("window.__speakmodeQA.ledger.find(r=>r.name==='result.copy').payload.outputRevisionId") == "ui-output-0"
+        return {"staleSearchNotCopied": True}
+    case("filtered-history-back-home", returning_home, 720, 560)
+
+    def draft(page):
+        nav = page.locator(".main-nav")
+        nav.get_by_role("button", name="场合", exact=True).click()
+        page.get_by_role("button", name="新建自定义场合").click()
+        field = page.locator("#personal-mode-name")
+        field.fill("草稿 A")
+        layouts = page.locator(".mode-base-options").get_by_role("radio")
+        expect(layouts).to_have_count(2)
+        assert layouts.first.bounding_box()["y"] == layouts.last.bounding_box()["y"]
+        page.locator(".sidebar-record").click()
+        page.wait_for_function("window.__speakmodeQA.ledger.some(r=>r.name==='session.start')")
+        expect(field).to_have_value("草稿 A")
+        field.fill("草稿 B")
+        nav.get_by_role("button", name="首页").click()
+        page.get_by_role("button", name="继续编辑").click()
+        expect(field).to_have_value("草稿 B")
+        return {"draftGuardStillActive": True}
+    case("mode-draft-after-recorder", draft)
 
     def history(page):
         page.get_by_role("button",name="查看与调整",exact=True).click()
@@ -231,7 +403,7 @@ def acceptance(browser, args, rows, errors, external):
         page.get_by_role("button",name="查看与调整",exact=True).click()
         expect(page.locator(".history-detail")).to_be_visible()
         mode=page.get_by_role("button",name="换种整理",exact=True)
-        mode.click();heading=page.get_by_role("heading",name="选择整理方式",exact=True)
+        mode.click();heading=page.get_by_role("heading",name="选择成稿场合",exact=True)
         expect(heading).to_be_focused();assert in_view(heading)
         page.locator(".history-mode-panel").get_by_role("button",name="取消",exact=True).click()
         expect(mode).to_be_focused();assert in_view(mode)
@@ -240,6 +412,7 @@ def acceptance(browser, args, rows, errors, external):
         expect(heading).to_be_focused();assert in_view(heading)
         page.get_by_role("button",name="取消纠正",exact=True).click()
         expect(correction).to_be_focused()
+        page.locator(".history-more > summary").click()
         delete=page.get_by_role("button",name="删除记录",exact=True)
         delete.click();heading=page.get_by_role("heading",name="删除这条口述？",exact=True)
         expect(heading).to_be_focused();assert in_view(heading)
@@ -261,7 +434,7 @@ def acceptance(browser, args, rows, errors, external):
         # closes immediately or awaits the old cancellation acknowledgement.
         if mode.get_attribute("aria-expanded")=="true":mode.click()
         mode.click()
-        heading=page.get_by_role("heading",name="选择整理方式",exact=True)
+        heading=page.get_by_role("heading",name="选择成稿场合",exact=True)
         expect(heading).to_be_focused()
         before=heading.bounding_box()
         page.evaluate("window.__speakmodeQA.pendingCancel.splice(0).forEach(f=>f());window.__speakmodeQA.pendingRewrite.splice(0).forEach(f=>f())")
@@ -297,10 +470,10 @@ def acceptance(browser, args, rows, errors, external):
     many["snapshot"]["modes"] += [{"id":f"ui-personal-{i}","name":f"研究访谈整理：保留条件与否定 {i:02d}","baseMode":"structure","rules":"按访谈问题组织内容，保留原有条件，不推测未表达的观点。","revision":1,"builtin":False} for i in range(10)]
     def compact_modes(page):
         page.get_by_role("navigation",name="主导航").get_by_role("button",name="设置",exact=True).click()
-        chooser=page.get_by_role("combobox",name="新口述默认 Mode",exact=True)
+        chooser=page.get_by_role("combobox",name="新口述默认场合",exact=True)
         chooser.click()
         options=page.get_by_role("option")
-        expect(options).to_have_count(13)
+        expect(options).to_have_count(15)
         labels=options.all_inner_texts()
         assert len([name for name in labels if "研究访谈整理" in name])==10,labels
         options_data=options.evaluate_all("nodes=>nodes.map(e=>({text:e.textContent,width:e.clientWidth,scrollWidth:e.scrollWidth}))")
@@ -310,7 +483,7 @@ def acceptance(browser, args, rows, errors, external):
         target.click()
         expect(chooser).to_contain_text("研究访谈整理：保留条件与否定 09")
         assert page.evaluate("window.__speakmodeQA.fixture.snapshot.preferences.defaultModeId")=="ui-personal-9"
-        return {"selectedMode":chooser.inner_text(),"modeCount":13,"menuOptions":options_data}
+        return {"selectedMode":chooser.inner_text(),"modeCount":15,"menuOptions":options_data}
     case("settings-many-personal-modes",compact_modes,720,640,many)
 
     def dictionary(page):
@@ -318,9 +491,13 @@ def acceptance(browser, args, rows, errors, external):
         edit=page.get_by_role("button",name="编辑词条 SpeakMode",exact=True)
         edit.click();expect(page.get_by_role("textbox",name="词条",exact=True)).to_be_focused()
         page.get_by_role("button",name="取消",exact=True).click();expect(edit).to_be_focused()
-        remove=page.get_by_role("button",name="删除词条 SpeakMode",exact=True)
-        remove.click();page.get_by_role("button",name="保留",exact=True).click();expect(remove).to_be_focused()
-        remove.click();page.get_by_role("button",name="删除词条",exact=True).click()
+        remove=page.get_by_role("button",name="词条操作 SpeakMode",exact=True)
+        remove.click()
+        page.get_by_role("menuitem",name="删除词条",exact=True).click()
+        page.get_by_role("button",name="保留",exact=True).click();expect(remove).to_be_focused()
+        remove.click()
+        page.get_by_role("menuitem",name="删除词条",exact=True).click()
+        page.get_by_role("button",name="删除词条",exact=True).click()
         expect(page.get_by_role("button",name="编辑词条 SpeakMode",exact=True)).to_have_count(0)
         assert page.evaluate("document.activeElement!==document.body"),"Deleted row left focus on body"
         focus_after_delete=page.evaluate("({tag:document.activeElement.tagName,name:document.activeElement.getAttribute('aria-label'),text:document.activeElement.textContent})")

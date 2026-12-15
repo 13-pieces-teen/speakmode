@@ -74,7 +74,7 @@ export function UpdateSettings({installBlocked}: {installBlocked?:string}) {
  const message=error||readError||(state==='error'?status?.message||statusLabels.error:status?.message);
  const hasError=Boolean(error||readError||state==='error');
  const label=operation==='check'&&state!=='checking'?'正在检查更新…':operation==='download'&&state!=='downloading'?'正在准备下载…':operation==='install'&&state!=='installing'?'正在准备安装…':state?statusLabels[state]:'正在读取版本信息…';
- return <SettingsSection title="应用更新" icon={<UpdateIcon/>} className="settings-update">
+ return <SettingsSection id="settings-updates" title="应用更新" icon={<UpdateIcon/>} className="settings-update">
   <SettingRow title="SpeakMode" description={status?.currentVersion?`当前版本 ${status.currentVersion}`:available?'正在读取当前版本…':'请在 SpeakMode 桌面应用中查看版本和安装更新。'}>
    <div className="settings-update-actions"><Button variant="soft" color="gray" aria-describedby={available?statusId:undefined} disabled={!available||busy||state==='disabled'} loading={operation==='check'||state==='checking'} onClick={()=>void perform('check')}>{hasError?'重新检查':'检查更新'}</Button>
     {canDownload&&<Button disabled={busy} onClick={()=>void perform('download',status?.version)}>{state==='error'?'重试下载':'下载更新'}</Button>}

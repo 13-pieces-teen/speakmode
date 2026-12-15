@@ -10,7 +10,7 @@ export interface DesktopState {mainResultRequest:MainResultRequest|null;recorder
 type RecoveryReceipt={sessionId:string;generation:number;sourceRevisionId:string;kind:'retry'|'source'};
 interface DesktopContextValue extends DesktopState {
  recoveredResult:RecoveryReceipt['kind']|null;dismissRecoveredResult:()=>void;
- records:Dictation[];historyTotal:number;nextCursor:number|null;historyLoading:boolean;query:string;
+ records:Dictation[];recordsQuery:string;historyTotal:number;nextCursor:number|null;historyLoading:boolean;query:string;
  command:<T>(name:string,payload?:Record<string,unknown>)=>Promise<T>;refresh:()=>Promise<void>;
  searchHistory:(query:string)=>Promise<void>;loadMore:()=>Promise<void>;loadRecord:(id:string)=>Promise<Dictation>;acceptDetail:(detail:HistoryDetail)=>void;
  acceptDictionary:(snapshot:DictionarySnapshot)=>void;
@@ -73,6 +73,9 @@ export function DesktopProvider({children}:{children:ReactNode}) {
  const available=desktopAvailable();
  const recorderSurface=new URLSearchParams(location.search).get('window')==='recorder';
  const [state,setState]=useState<DesktopState>({mainResultRequest:null,recorderCaptionsEnabled:false,onboarding:null,available,status:available?'loading':'browser',error:'',errors:[],recorderModeRequest:null,preferences:{...initialPreferences},modes:[],dictionary:null,usage:emptyUsage,provider:initialProvider,devices:[],devicesStatus:'idle',session:null,recovery:null,recoveries:[],temporaryResult:null,capabilities:{},personalizationReferences:emptyPersonalizationReferencePolicy});
+ // The search field changes before a request finishes. Keep the displayed
+ // list's origin so Home never treats filtered results as recent dictations.
+ const [recordsQuery,setRecordsQuery]=useState('');
  const [records,setRecords]=useState<Dictation[]>([]),[historyTotal,setHistoryTotal]=useState(0),[nextCursor,setNextCursor]=useState<number|null>(null),[historyLoading,setHistoryLoading]=useState(false),[query,setQuery]=useState('');
  const [receipt,setReceipt]=useState<RecoveryReceipt|null>(null),recoveryRun=useRef(0);
  const dismissRecoveredResult=useCallback(()=>{++recoveryRun.current;setReceipt(null);},[]);
@@ -196,6 +199,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
     for(const id of details.current.keys())if(!ids.has(id))details.current.delete(id);
     for(const [id,pending] of pendingReads.current)if(pending.version!==undefined&&!ids.has(id))pendingReads.current.delete(id);
    }
+   setRecordsQuery(search);
    setRecords(prev=>clearDeletedPersonalizationReferences(cursor===null?mapped:[...prev,...mapped],personalizationPolicy.current));
    setHistoryTotal(page.total);setNextCursor(page.nextCursor??null);
    setState(prev=>clearReadError(prev,'history'));
@@ -308,7 +312,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
  const loadMore=useCallback(async()=>{
   if(!historyLoading&&nextCursor!==null)await fetchHistory(queryRef.current,nextCursor);
  },[fetchHistory,historyLoading,nextCursor]);
- return <Context.Provider value={{...state,recoveredResult,dismissRecoveredResult,records,historyTotal,nextCursor,historyLoading,query,command,refresh,searchHistory,loadMore,loadRecord,acceptDetail,acceptDictionary,acceptPreferences}}>{children}</Context.Provider>;
+ return <Context.Provider value={{...state,recoveredResult,dismissRecoveredResult,records,recordsQuery,historyTotal,nextCursor,historyLoading,query,command,refresh,searchHistory,loadMore,loadRecord,acceptDetail,acceptDictionary,acceptPreferences}}>{children}</Context.Provider>;
 }
 export function useDesktop(){const value=useContext(Context);if(!value)throw new Error('DesktopProvider is required');return value;}
 

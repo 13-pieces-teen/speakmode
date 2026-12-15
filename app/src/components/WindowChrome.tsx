@@ -31,6 +31,7 @@ export function WindowChrome({available}:{available:boolean}) {
   </div>
   <div className="window-drag-space window-drag-region" onMouseDown={drag} onDoubleClick={maximize}>
    {error&&<span className="window-error" role="alert">{error}</span>}
+   {!available&&<span className="window-preview" role="status">浏览器预览 · 录音和数据仅在桌面应用中可用</span>}
   </div>
   {available&&<div className="window-controls">
    <button type="button" className="window-control" aria-label="最小化窗口" title="最小化" onClick={()=>void control('minimize')}><MinusIcon aria-hidden="true"/></button>

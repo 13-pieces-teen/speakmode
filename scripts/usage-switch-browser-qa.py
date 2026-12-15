@@ -74,15 +74,15 @@ def resolve(page, reject=False):
     page.evaluate('''reject=>{const q=window.__speakmodeQA;q.pendingUsage.splice(0).forEach(p=>reject?p.reject(new Error('Synthetic usage read failure')):p.resolve(p.value));}''', reject)
 
 
-def ready(page, first):
+def ready(page, count):
     expect(page.locator('.usage-overview')).to_have_attribute('aria-busy', 'false')
-    expect(page.locator('.usage-metric dd').first).to_contain_text(first)
+    expect(page.locator('.usage-metric dd').nth(1)).to_contain_text(count)
 
 
 def summarize(frames, snapshots):
     result = {}
     paths = [('overview',), ('header',), ('metrics',), ('preferences',), ('latest',)]
-    paths += [('cards', i) for i in range(3)]
+    paths += [('cards', i) for i in range(4)]
     for path in paths:
         rows = frames
         for key in path:
@@ -129,10 +129,10 @@ def exercise(page, out, name, scenario, info_open=False, assert_single_line=True
         phase(page, out, name, 'retry-pending', snapshots)
         resolve(page)
     ready(page, '1,234,567' if scenario == 'large' else '97')
-    expect(page.locator('.usage-metric dd').nth(1)).to_contain_text('987,654,321' if scenario == 'large' else '56,432')
+    expect(page.locator('.usage-metric dd').first).to_contain_text('987,654,321' if scenario == 'large' else '56,432')
     if scenario == 'large':
-        expect(page.locator('.usage-metric dd').nth(2)).to_contain_text('1,234,567')
-        assert page.locator('.usage-metric strong').all_inner_texts() == ['1,234,567', '987,654,321', '1,234,567', '56']
+        expect(page.locator('.usage-duration')).to_have_attribute('title', '20,576 小时 7 分 56 秒')
+        assert page.locator('.usage-metric strong').all_inner_texts() == ['987,654,321', '1,234,567', '800', '20,576', '7']
     phase(page, out, name, 'ready-total', snapshots)
     if scenario == 'large' and assert_single_line:
         for card in snapshots['ready-total']['cards']:
@@ -175,7 +175,7 @@ def exercise(page, out, name, scenario, info_open=False, assert_single_line=True
         page.evaluate('window.__speakmodeQA.staleUsage.resolve(window.__speakmodeQA.staleUsage.value)')
         page.wait_for_timeout(60)
         ready(page, '28')
-        expect(page.locator('.usage-metric dd').nth(1)).to_contain_text('12,864')
+        expect(page.locator('.usage-metric dd').first).to_contain_text('12,864')
         phase(page, out, name, 'race-ignored-obsolete-total', snapshots)
     page.evaluate('''()=>{const q=window.__speakmodeQA;q.geometryRunning=false;cancelAnimationFrame(q.geometryRaf);q.geometryResizeObserver.disconnect();q.geometryShiftObserver.disconnect();}''')
     frames = page.evaluate('window.__speakmodeQA.geometryFrames')

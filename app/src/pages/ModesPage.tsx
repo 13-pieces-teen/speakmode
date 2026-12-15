@@ -106,6 +106,7 @@ function ModeEditor({ initial, records, isNew, onSave, onClose, onDirtyChange, l
   const savePending = useRef(false);
   const mounted = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
+  const saveErrorRef = useRef<HTMLParagraphElement>(null);
   const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
@@ -163,6 +164,7 @@ function ModeEditor({ initial, records, isNew, onSave, onClose, onDirtyChange, l
     setSampleError('');
   }
   useEffect(() => { focusInView(nameRef.current); }, []);
+  useEffect(() => { if (saveError) focusInView(saveErrorRef.current); }, [saveError]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -238,36 +240,53 @@ function ModeEditor({ initial, records, isNew, onSave, onClose, onDirtyChange, l
       if (mounted.current) setSaving(false);
     }
   }
-  return <div className="mode-editor">
-    <Button className="mode-back" variant="ghost" color="gray" disabled={saving} onClick={() => dirty ? setClosePending(true) : onClose()}><ArrowLeftIcon />返回场合管理</Button>
-    <div className="mode-page-header">
-      <PageHeading title={isNew ? '新建自定义场合' : '编辑自定义场合'} description="描述你在什么场合使用、希望怎样表达，录音时直接选用。" />
-      <Button type="submit" form="mode-editor-form" disabled={!available || saving}>{saving ? <UpdateIcon className="mode-busy-icon" /> : <CheckIcon />}{saving ? '正在保存' : '保存场合'}</Button>
+  return <div className="mode-editor" onKeyDown={event => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey ||
+        !event.ctrlKey || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    if (!event.repeat && !leaving && !closePending) void save();
+  }}>
+    <div className="mode-editor-toolbar">
+      <Button className="mode-back" variant="ghost" color="gray" disabled={saving} onClick={() => dirty ? setClosePending(true) : onClose()}><ArrowLeftIcon />返回场合管理</Button>
+      <div className="mode-inline-actions">
+        {dirty && <span className="mode-dirty">尚未保存</span>}
+        <Button type="submit" form="mode-editor-form" disabled={!available || saving} aria-keyshortcuts="Control+S" title="保存场合 (Ctrl + S)">
+          {saving ? <UpdateIcon className="mode-busy-icon" /> : <CheckIcon />}{saving ? '正在保存' : '保存场合'}
+        </Button>
+      </div>
     </div>
+    <div className="mode-page-header"><PageHeading title={isNew ? '新建自定义场合' : '编辑自定义场合'} /></div>
     {!available && <p className="mode-session-note" role="status">{desktopRequired}</p>}
-    {saveError && <p className="mode-field-error" role="alert">{saveError} 草稿仍保留；若版本已变化，请返回管理重新打开后核对。</p>}
+    {saveError && <p ref={saveErrorRef} tabIndex={-1} className="mode-field-error" role="alert">{saveError} 草稿仍保留。若版本已变化，请返回管理重新打开后核对。</p>}
     {changedElsewhere && <p className="mode-field-error" role="alert">{currentMode ? '此场合已有新版本。' : '此场合已被删除。'}当前草稿仍保留，保存不会覆盖新版或重新创建；请返回管理重新打开后核对。</p>}
     {(leaving || closePending) && <LeaveNotice onKeep={() => { setClosePending(false); onKeepEditing(); }} onDiscard={leaving ? onDiscardAndLeave : onClose} />}
-    <form id="mode-editor-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }} className="mode-editor-grid" aria-busy={saving}>
+    <form id="mode-editor-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }} className="mode-editor-grid sm-dotted" aria-busy={saving}>
       <section className="mode-definition surface" aria-labelledby="mode-definition-title">
         <div className="mode-section-heading"><Pencil2Icon /><h2 id="mode-definition-title">场合与表达偏好</h2></div>
         <div className="mode-field">
-          <label htmlFor="personal-mode-name">名称</label>
+          <div className="mode-field-heading">
+            <label htmlFor="personal-mode-name">名称</label>
+            <span id="mode-name-hint" data-invalid={nameLength < 0 || nameLength > 40}>{Math.max(0, nameLength)} / 40</span>
+          </div>
           <TextField.Root ref={nameRef} id="personal-mode-name" value={draft.name} disabled={saving} onChange={event => changeDraft({ ...draft, name: event.target.value })} placeholder="例如：面试自我介绍、项目周报" aria-invalid={triedSubmit && Boolean(nameError)} aria-describedby={triedSubmit && nameError ? 'mode-name-hint mode-name-error' : 'mode-name-hint'} />
-          <p className="mode-field-hint" id="mode-name-hint">名称 1–40 个字符。</p>
           {triedSubmit && nameError && <p className="mode-field-error" id="mode-name-error" role="alert">{nameError}</p>}
         </div>
         <div className="mode-field">
           <span id="mode-base-label" className="mode-field-label">组织方式</span>
-          <RadioCards.Root className="mode-base-options" aria-labelledby="mode-base-label" value={draft.base} onValueChange={value => setBase(value as ResolvedMode)} columns="2" size="1">
+          <RadioCards.Root className="mode-base-options" aria-labelledby="mode-base-label" value={draft.base} onValueChange={value => setBase(value as ResolvedMode)} size="1">
             {(['轻整理', '结构'] as const).map(base => <RadioCards.Item key={base} value={base} disabled={saving || scalarCount(withLayoutInstruction(draft.instructions, base)) > 4000}><ModeIcon mode={base} /><span>{base === '轻整理' ? '自然段' : '主题分点'}</span>{draft.base === base && <CheckIcon />}</RadioCards.Item>)}
           </RadioCards.Root>
           <p className="mode-field-hint">{draft.base === '轻整理' ? '让口语更自然，保留叙述顺序。' : '把同一主题的补充和条件放在一起。'}</p>
         </div>
         <div className="mode-field">
           <ExpressionPreferences value={draft.instructions} disabled={saving} onChange={instructions => changeDraft({ ...draft, instructions })} />
-          <label htmlFor="personal-mode-instructions">整理要求</label>
-          <p className="mode-field-hint" id="mode-instruction-boundary">在这里选择怎样整理，口述只需说正文。口述中说出的“请分点”等请求仍作为正文保留，不会自动当成整理命令。</p>
+          <div className="mode-field-heading">
+            <label htmlFor="personal-mode-instructions">整理要求</label>
+            <span id="mode-instruction-hint" data-invalid={rulesLength < 0 || rulesLength > 4000}>{Math.max(0, rulesLength)} / 4000</span>
+          </div>
+          <TextArea ref={instructionsRef} id="personal-mode-instructions" className="mode-instructions" value={draft.instructions} disabled={saving} onChange={event => changeDraft({ ...draft, instructions: event.target.value })} placeholder="例如：按自然段输出，保留中英文术语，不添加标题。" aria-invalid={triedSubmit && Boolean(instructionError)} aria-describedby="mode-instruction-boundary mode-instruction-hint mode-instruction-error" />
+          <p className="mode-field-error" id="mode-instruction-error" role="alert">{triedSubmit ? instructionError : ''}</p>
+          <p className="mode-field-hint" id="mode-instruction-boundary">在这里写格式和语气要求。录音时说的“请分点”等请求仍作为正文保留。</p>
           <div className="mode-expression-preferences">
             <div className="mode-preference-options" role="group" aria-label="写入排版要求">
               {layoutInstructionTemplates.map(template => {
@@ -278,11 +297,8 @@ function ModeEditor({ initial, records, isNew, onSave, onClose, onDirtyChange, l
                 </Button>;
               })}
             </div>
-            <p className="mode-field-hint">点选会同步组织方式，并替换已有排版模板；你自己写的其他要求会保留，请检查是否一致。</p>
+            <p className="mode-field-hint">点选可替换排版模板并同步组织方式，保留你写的其他要求。</p>
           </div>
-          <TextArea ref={instructionsRef} id="personal-mode-instructions" className="mode-instructions" value={draft.instructions} disabled={saving} onChange={event => changeDraft({ ...draft, instructions: event.target.value })} placeholder="例如：按自然段输出，保留中英文术语，不添加标题。" aria-invalid={triedSubmit && Boolean(instructionError)} aria-describedby="mode-instruction-boundary mode-instruction-hint mode-instruction-error" />
-          <p className="mode-field-hint" id="mode-instruction-hint">这里只填写格式、语气与保留要求，正文放在试用样例或录音中。1–4000 个字符。</p>
-          <p className="mode-field-error" id="mode-instruction-error" role="alert">{triedSubmit ? instructionError : ''}</p>
         </div>
         <div className="mode-preserve-note"><CheckCircledIcon /><p>整理时应保留事实、条件与否定。</p></div>
       </section>
@@ -304,11 +320,11 @@ function ModeEditor({ initial, records, isNew, onSave, onClose, onDirtyChange, l
         <p className="mode-field-error" id="mode-sample-error" role="alert">{sampleError}</p>
         <div className="mode-try-action">
           <div className="mode-inline-actions">
-            <Button type="button" variant="soft" disabled={!available || busy || saving} onClick={() => { void runPreview('personal'); }}>{busy && trialKind === 'personal' ? <UpdateIcon className="mode-busy-icon" /> : <ArrowRightIcon />}试用这个场合</Button>
+            <Button type="button" variant="solid" disabled={!available || busy || saving} onClick={() => { void runPreview('personal'); }}>{busy && trialKind === 'personal' ? <UpdateIcon className="mode-busy-icon" /> : <ArrowRightIcon />}试用这个场合</Button>
             <Button type="button" variant="outline" color="gray" disabled={!available || busy || saving} onClick={() => { void runPreview('comparison'); }}>{busy && trialKind === 'comparison' && <UpdateIcon className="mode-busy-icon" />}对比两种组织方式</Button>
             {busy && <Button type="button" variant="ghost" color="gray" onClick={cancelPreview}>取消试用</Button>}
           </div>
-          <p id="mode-preview-boundary">组织方式对比会发起两次云端请求，不使用上方自定义规则。</p>
+          <p id="mode-preview-boundary">对比会发起两次云端请求，仅比较自然段与主题分点。</p>
         </div>
         {previewError && <p className="mode-field-error" role="alert">{previewError}</p>}
         <div className="mode-preview" data-stale={stale} aria-busy={busy}>
@@ -362,10 +378,16 @@ export function ModesPage({ records, origin, onBack, onDirtyChange, leaving, onK
     setEditor({isNew:true,draft:{id:`custom:${crypto.randomUUID()}`,name:'',base:'轻整理',instructions:scenario.detail,expectedRevision:null}});
     setNotice(''); setActionError(''); setDeleteId(null);
   }
-  async function setBuiltinDefault(id:Mode) {
+  async function setBuiltinDefault(id:Mode, tile:HTMLElement | null) {
     if (!available || actionPending.current) return;
-    actionPending.current=true;setPendingAction(`default:${id}`);setActionError('');
-    try { await setDefaultMode(id); if(mounted.current)setNotice(`下次口述使用“${id}”。`); }
+    actionPending.current=true;setPendingAction(`default:${id}`);setActionError('');setNotice('');
+    try {
+      await setDefaultMode(id);
+      if (!mounted.current) return;
+      setNotice(`下次口述使用“${id}”。`);
+      // The button becomes a badge. Keep keyboard users in the same tile.
+      if (document.activeElement === document.body && tile?.isConnected) tile.focus({preventScroll:true});
+    }
     catch(error) { if(mounted.current)setActionError(errorMessage(error,'设置默认场合失败，请重试。')); }
     finally { actionPending.current=false;if(mounted.current)setPendingAction(null); }
   }
@@ -412,23 +434,59 @@ export function ModesPage({ records, origin, onBack, onDirtyChange, leaving, onK
   }
   if (editor) return <ModeEditor key={editor.draft.id} initial={editor.draft} isNew={editor.isNew} records={records} onSave={save} onClose={closeEditor} onDirtyChange={onDirtyChange} leaving={leaving} onKeepEditing={onKeepEditing} onDiscardAndLeave={onDiscardAndLeave} />;
   return <div className="mode-library">
-    <Button variant="ghost" color="gray" className="mode-back" onClick={onBack}><ArrowLeftIcon />返回{origin}</Button>
-    <div className="mode-page-header"><div className="page-heading"><h1 ref={heading} tabIndex={-1}>使用场合</h1><p>选择这次表达要用在什么场合，或保存自己的场合与表达偏好。</p></div><Button disabled={pendingAction !== null} onClick={() => create()}><PlusIcon />新建自定义场合</Button></div>
+    <div className="mode-page-header">
+      <div className="page-heading"><h1 ref={heading} tabIndex={-1}>使用场合</h1><p>为下一次口述选择默认场合，或保存自己的表达偏好。</p></div>
+      <div className="mode-inline-actions">
+        <Button variant="ghost" color="gray" className="mode-back" onClick={onBack}><ArrowLeftIcon />返回{origin}</Button>
+        <Button disabled={pendingAction !== null} onClick={() => create()}><PlusIcon />新建自定义场合</Button>
+      </div>
+    </div>
     <p className="mode-library-status" role="status" aria-live="polite">{notice}</p>
     {actionError && <p className="mode-field-error" role="alert">{actionError}</p>}
     {!available && <p className="mode-session-note" role="status">{desktopRequired}</p>}
-    <section className="mode-personal-section surface" aria-labelledby="my-modes-title">
-      <div className="mode-library-section-heading"><h2 id="my-modes-title">自定义场合</h2><span>{modes.length} 个</span></div>
-      {modes.length === 0 ? <div className="mode-library-empty"><div className="mode-empty-icon"><Pencil2Icon /></div><div><p>把常用的整理要求保存下来。</p><Button variant="soft" color="gray" onClick={() => create(2)}>从“项目记录”示例开始<ArrowRightIcon /></Button></div></div>
-        : <div className="personal-mode-list">{modes.map(mode => <article key={mode.id} className="personal-mode-row">
-          <div className="personal-mode-icon"><Pencil2Icon /></div>
-          <div className="personal-mode-copy"><div className="personal-mode-title"><h3>{mode.name}</h3>{defaultMode === mode.id && <Badge>默认</Badge>}</div><p>{mode.instructions}</p><span>{mode.base === '轻整理' ? '自然段 · 保留叙述顺序' : '主题分点 · 合并补充说明'}</span></div>
-          <div className="personal-mode-actions"><Button ref={element => { if (element) editButtons.current.set(mode.id, element); else editButtons.current.delete(mode.id); }} variant="soft" color="gray" disabled={pendingAction !== null} onClick={() => edit(mode)}><Pencil2Icon />编辑</Button>{defaultMode !== mode.id && <Button variant="ghost" disabled={!available || pendingAction !== null} onClick={() => { void manage(mode, 'default'); }}>{pendingAction === `default:${mode.id}` ? '正在设置' : '设为默认'}</Button>}<IconButton variant="ghost" color="gray" disabled={!available || pendingAction !== null} aria-label={`删除 ${mode.name}`} onClick={() => { setDeleteId(mode.id); setActionError(''); }}><TrashIcon /></IconButton></div>
-          {deleteId === mode.id && <div className="mode-delete-notice" role="alert"><p>删除“{mode.name}”？已有记录保留。{defaultMode === mode.id && '默认场合将恢复为自动。'}</p><div className="mode-inline-actions"><Button variant="ghost" color="gray" disabled={pendingAction !== null} onClick={() => setDeleteId(null)}>取消</Button><Button variant="soft" color="red" disabled={!available || pendingAction !== null} onClick={() => { void manage(mode, 'delete'); }}>{pendingAction === `delete:${mode.id}` ? '正在删除' : '删除场合'}</Button></div></div>}
-        </article>)}</div>}
-    </section>
-    <section className="mode-builtins surface" aria-labelledby="builtin-modes-title"><div className="mode-library-section-heading"><h2 id="builtin-modes-title">常用场合</h2></div>
-      <div className="builtin-mode-grid">{builtinModes.map(mode => <div className="builtin-mode-tile" key={mode.id}><ModeIcon mode={mode.id} /><div><strong>{mode.id}</strong><p>{mode.detail}</p><div className="mode-inline-actions">{defaultMode===mode.id?<Badge>默认</Badge>:<Button size="1" variant="soft" disabled={!available||pendingAction!==null} onClick={()=>void setBuiltinDefault(mode.id)}>设为默认</Button>}{mode.id !== '自动' && <Button size="1" variant="ghost" disabled={pendingAction !== null} onClick={() => createForScenario(mode.id)}>自定义表达<ArrowRightIcon /></Button>}</div></div></div>)}</div>
-    </section>
+    <div className="mode-catalog">
+      <section className="mode-builtins sm-dotted" aria-labelledby="builtin-modes-title">
+        <div className="mode-library-section-heading"><h2 id="builtin-modes-title">常用场合</h2></div>
+        <div className="builtin-mode-grid">{builtinModes.map(mode =>
+          <article className="builtin-mode-tile" key={mode.id} tabIndex={-1} aria-label={mode.id} data-default={defaultMode === mode.id} data-auto={mode.id === '自动'}>
+            <span className="builtin-mode-icon"><ModeIcon mode={mode.id} /></span>
+            <h3 id={`mode-name-${mode.id}`}>{mode.id}</h3>
+            <div className="mode-default-action">
+              {defaultMode === mode.id
+                ? <Badge size="2"><CheckIcon />默认</Badge>
+                : <Button size="1" variant="soft" disabled={!available || pendingAction !== null}
+                    aria-describedby={`mode-name-${mode.id}`} loading={pendingAction === `default:${mode.id}`} onClick={event => void setBuiltinDefault(mode.id, event.currentTarget.closest('article'))}>设为默认</Button>}
+            </div>
+            <p>{mode.detail}</p>
+            {mode.id !== '自动' && <Button className="mode-adapt" size="1" variant="ghost" disabled={pendingAction !== null} aria-describedby={`mode-name-${mode.id}`} onClick={() => createForScenario(mode.id)}>自定义表达<ArrowRightIcon /></Button>}
+          </article>)}
+        </div>
+      </section>
+      <section className="mode-personal-section" aria-labelledby="my-modes-title">
+        <div className="mode-library-section-heading"><h2 id="my-modes-title">自定义场合</h2>{modes.length > 0 && <span>{modes.length} 个</span>}</div>
+        {modes.length === 0 ? <div className="mode-library-empty">
+          <svg viewBox="0 0 112 78" className="mode-example-mark" aria-hidden="true" fill="none">
+            <g transform="rotate(-11 45 39)">
+              <rect x="20" y="11" width="52" height="59" rx="8" fill="#e1e7f6" />
+              <path d="M29 24h30M29 31h24M29 38h32M29 45h20" stroke="#b8c4de" strokeWidth="2.5" strokeLinecap="round" />
+            </g>
+            <g transform="rotate(9 59 37)">
+              <rect x="36" y="5" width="52" height="62" rx="8" fill="white" stroke="#e2e4ea" />
+              <path d="M46 18h18" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+              <path d="M46 30h31M46 37h23M46 44h27" stroke="#d3d6dd" strokeWidth="2.5" strokeLinecap="round" />
+              <path d="M60 56c9-2 13-9 10-9s-7 13-1 10c4-2 6-6 6-3s4-1 11-1" stroke="var(--sm-accent)" strokeWidth="2.2" strokeLinecap="round" />
+            </g>
+          </svg>
+          <div><strong>从一份项目记录开始</strong><p>按已完成、待处理和未确定的事项分组。你可以在示例上继续修改。</p></div>
+          <Button variant="solid" aria-label="从“项目记录”示例开始" disabled={pendingAction !== null} onClick={() => create(2)}>使用示例<ArrowRightIcon /></Button>
+        </div>
+          : <div className="personal-mode-list">{modes.map(mode => <article key={mode.id} className="personal-mode-row">
+            <span className="personal-mode-icon"><ModeIcon mode={mode.base} /></span>
+            <div className="personal-mode-copy"><div className="personal-mode-title"><h3>{mode.name}</h3>{defaultMode === mode.id && <Badge>默认</Badge>}</div><p>{mode.instructions}</p><span>{mode.base === '轻整理' ? '自然段 · 保留叙述顺序' : '主题分点 · 合并补充说明'}</span></div>
+            <div className="personal-mode-actions"><Button ref={element => { if (element) editButtons.current.set(mode.id, element); else editButtons.current.delete(mode.id); }} variant="soft" color="gray" disabled={pendingAction !== null} onClick={() => edit(mode)}><Pencil2Icon />编辑</Button>{defaultMode !== mode.id && <Button variant="ghost" disabled={!available || pendingAction !== null} onClick={() => { void manage(mode, 'default'); }}>{pendingAction === `default:${mode.id}` ? '正在设置' : '设为默认'}</Button>}<IconButton variant="ghost" color="gray" disabled={!available || pendingAction !== null} aria-label={`删除 ${mode.name}`} onClick={() => { setDeleteId(mode.id); setActionError(''); }}><TrashIcon /></IconButton></div>
+            {deleteId === mode.id && <div className="mode-delete-notice" role="alert"><p>删除“{mode.name}”？已有记录保留。{defaultMode === mode.id && '默认场合将恢复为自动。'}</p><div className="mode-inline-actions"><Button variant="ghost" color="gray" disabled={pendingAction !== null} onClick={() => setDeleteId(null)}>取消</Button><Button variant="soft" color="red" disabled={!available || pendingAction !== null} onClick={() => { void manage(mode, 'delete'); }}>{pendingAction === `delete:${mode.id}` ? '正在删除' : '删除场合'}</Button></div></div>}
+          </article>)}</div>}
+      </section>
+    </div>
   </div>;
 }

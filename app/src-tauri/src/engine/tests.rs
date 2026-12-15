@@ -167,6 +167,19 @@ async fn command(hub: &Arc<AppHub>, name: &str, payload: Value) -> Result<Value>
 }
 
 #[tokio::test]
+async fn usage_activity_ipc_returns_only_daily_counts_to_the_main_window() {
+    let h = hub();
+    assert_eq!(command(&h, "usage.activity", json!({})).await.unwrap(), json!({"days":[]}));
+    install(&h, "usage-activity", SessionPhase::FinalizingAsr, true);
+    ready(&h, "usage-activity");
+    assert_eq!(command(&h, "usage.activity", json!({})).await.unwrap(),
+        json!({"days":[{"date":"2026-10-04","count":1}]}));
+    let rejected = h.command("recording", CommandRequest { name:"usage.activity".into(), payload:json!({}) }).await.unwrap_err();
+    assert_eq!(rejected.code, "forbidden");
+    h.db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn usage_total_ipc_is_a_main_window_read_with_camel_case_counters() {
     let h = hub();
     assert_eq!(command(&h, "usage.total", json!({})).await.unwrap(), json!({"count":0,"sourceCharCount":0,"captureDurationMs":0}));
@@ -831,7 +844,7 @@ async fn read_commands_do_not_emit_changed_or_increment_sequence() {
     let h = hub(); install(&h, "s", SessionPhase::FinalizingAsr, true); ready(&h, "s"); let seen = events(&h);
     let sequence = h.snapshot("main").unwrap()["sequence"].clone();
     for (name, p) in [("state.snapshot", json!({})), ("preferences.get", json!({})), ("mode.list", json!({})),
-        ("usage.today", json!({})), ("usage.total", json!({})), ("provider.status", json!({})), ("credential.status", json!({})),
+        ("usage.today", json!({})), ("usage.total", json!({})), ("usage.activity", json!({})), ("provider.status", json!({})), ("credential.status", json!({})),
         ("history.list", json!({"query":""})), ("history.get", json!({"sessionId":"s"}))] {
         command(&h, name, p).await.unwrap();
     }

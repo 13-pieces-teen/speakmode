@@ -145,7 +145,8 @@ export const errorMessage=error=>String(error);
 export const fromModeId=value=>value,toModeId=value=>value,builtinModes=[];
 export const isPersonalMode=()=>false,scenarioOptions=()=>[];
 export const Button='button',Popover={Root:'popoverRoot',Trigger:'popoverTrigger',Content:'popoverContent'};
-export const StopIcon='stop',CheckIcon='check',ChevronDownIcon='chevron',Cross2Icon='cross',ExclamationTriangleIcon='warning',ModeIcon='mode';
+export const CheckCircledIcon='done',CircleBackslashIcon='cancelled',ClockIcon='clock',InfoCircledIcon='info';
+export const CheckIcon='check',ChevronDownIcon='chevron',Cross2Icon='cross',ExclamationTriangleIcon='warning',ModeIcon='mode';
 export const RecorderModeMenu='modeMenu',CaptionStrip='caption',RecorderWaveform='waveform',fragment='fragment',Fragment='fragment';
 export const element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
 `);
@@ -158,7 +159,7 @@ const imports=new Map([
 const replaceImports=context=>node=>ts.visitNode(node,function visit(current){
  if(ts.isImportDeclaration(current)&&ts.isStringLiteral(current.moduleSpecifier)){
   const name=current.moduleSpecifier.text;
-  if(name.endsWith('.css'))return undefined;
+  if(current.importClause?.isTypeOnly||name.endsWith('.css'))return undefined;
   const replacement=imports.get(name);assert(replacement,`Unregistered recorder test dependency: ${name}`);
   return ts.factory.updateImportDeclaration(current,current.modifiers,current.importClause,ts.factory.createStringLiteral(replacement),current.attributes);
  }

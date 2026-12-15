@@ -40,6 +40,7 @@ window.__TAURI_INTERNALS__={transformCallback:()=>++callback,unregisterCallback:
  if(name==='state.snapshot')return copy(q.snapshot);
  if(name==='audio.listDevices')return devices();
  if(name==='history.list')return {items:[],total:0,nextCursor:null};
+ if(name==='usage.activity')return {days:[]};
  if(name==='usage.today')return copy(q.snapshot.usage);
  if(name==='usage.total')return {count:0,sourceCharCount:0,captureDurationMs:0};
  if(name==='history.get'){if(!q.details[p.sessionId])throw Error('夹具记录不存在');return copy(q.details[p.sessionId]);}

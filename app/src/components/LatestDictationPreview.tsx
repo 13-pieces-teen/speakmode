@@ -41,13 +41,17 @@ export function LatestDictationPreview({ record }: { record: Dictation }) {
     const viewport = viewportRef.current;
     const main = viewport?.closest<HTMLElement>('.app-main');
     if (!viewport || !main) return;
+    const startOfCard = viewport.closest('.latest-card') ?? viewport;
     if (immediate) {
-      const frame = requestAnimationFrame(() => toggleRef.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' }));
+      const frame = requestAnimationFrame(() => {
+        startOfCard.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        toggleRef.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      });
       stopScroll.current = () => cancelAnimationFrame(frame);
       return;
     }
     const from = main.scrollTop;
-    const target = Math.max(0, from + viewport.getBoundingClientRect().top - main.getBoundingClientRect().top - 12);
+    const target = Math.max(0, from + startOfCard.getBoundingClientRect().top - main.getBoundingClientRect().top - 12);
     const start = performance.now();
     let frame = 0;
     let stopped = false;

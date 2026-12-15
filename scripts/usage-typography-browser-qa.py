@@ -128,14 +128,14 @@ def main():
 
             def typography(page):
                 page.screenshot(path=str(args.out / "typography-original.png"), full_page=True)
-                results = actual_fonts(page, [".home-hero h1", ".latest-title-row h3", ".recent-copy strong"])
+                results = actual_fonts(page, [".home-hero h1", ".latest-preview .record-text p", ".recent-copy strong"])
                 base.write_new(args.out / "actual-fonts.json", results, json_value=True)
                 if not args.baseline:
                     for item in results:
                         assert item["chineseGlyphFonts"], item
                         for glyph in item["chineseGlyphFonts"]:
-                            assert len(glyph["fonts"]) == 1 and "YaHei" in glyph["fonts"][0]["familyName"], glyph
-                            assert not glyph["fonts"][0]["isCustomFont"], glyph
+                            assert len(glyph["fonts"]) == 1 and glyph["fonts"][0]["familyName"] in ("SpeakMode UI", "Source Han Sans CN VF"), glyph
+                            assert glyph["fonts"][0]["isCustomFont"], glyph
                     assert results[1]["computed"]["weight"] == results[2]["computed"]["weight"], results
                 return {"actualFonts": results}
             case("actual-chinese-title-fonts", typography)
@@ -146,8 +146,8 @@ def main():
                 def await_today(page, count="28", characters="12,864"):
                     section=page.get_by_role("region",name="今日概览",exact=True)
                     expect(section).to_have_attribute("aria-busy","false")
-                    expect(section.locator(".usage-metric").nth(0)).to_contain_text(count)
-                    expect(section.locator(".usage-metric").nth(1)).to_contain_text(characters)
+                    expect(section.locator(".usage-metric").nth(0)).to_contain_text(characters)
+                    expect(section.locator(".usage-metric").nth(1)).to_contain_text(count)
                     return section
 
                 def viewport(page):
@@ -159,7 +159,7 @@ def main():
                     total=page.get_by_role("region",name="累计概览",exact=True)
                     expect(total).to_contain_text("56,432")
                     expect(total.get_by_role("button",name="累计",exact=True)).to_have_attribute("aria-pressed","true")
-                    return {"metrics":usage_metrics(page),"totalDateLabel":total.locator(".usage-period p").inner_text()}
+                    return {"metrics":usage_metrics(page),"totalDateLabel":total.locator(".usage-read-status").inner_text()}
                 for width,height in [(1440,900),(1024,768),(720,640),(430,720)]:
                     case(f"usage-layout-{width}x{height}",viewport,width,height)
 
@@ -184,8 +184,9 @@ def main():
                     assert page.locator(".recent-item").count()==2
                     section.get_by_role("button",name="累计",exact=True).click()
                     section=page.get_by_role("region",name="累计概览",exact=True)
-                    expect(section.locator(".usage-metric").nth(0)).to_contain_text("7")
-                    expect(section.locator(".usage-metric").nth(1)).to_contain_text("1,427")
+                    expect(section.locator(".usage-metric").nth(0)).to_contain_text("1,427")
+                    expect(section.locator(".usage-metric").nth(1)).to_contain_text("7")
+                    expect(section.locator(".usage-speed strong")).to_have_text("404")
                     return {"todayWasZero":True,"historyRemainsVisible":True,"total":usage_metrics(page)}
                 case("empty-today-retains-total",zero_day,data=empty_today)
 

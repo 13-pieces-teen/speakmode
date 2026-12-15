@@ -34,7 +34,7 @@ BRIDGE = _shared.BRIDGE.replace(
     if(name==='recoverable.copy')return null;
     """,
 )
-READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "usage.today", "usage.total"}
+READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "usage.today", "usage.total", "usage.activity"}
 
 
 def main():

@@ -6,6 +6,8 @@ Requires Python Playwright and an existing Microsoft Edge installation.
 """
 import importlib.util
 import json
+from datetime import date, timedelta
+from random import Random
 from pathlib import Path
 from tempfile import mkdtemp
 from urllib.parse import urlparse
@@ -63,6 +65,17 @@ def demo_fixture():
                           ('email', '邮件沟通'), ('technical', '技术沟通')]]
     snapshot['usage'] = dict(date='2026-11-10', count=1,
                              sourceCharCount=sum(map(len, original)), captureDurationMs=26000)
+    # Synthetic ledger only. Keep the date of the sample email consistent with the last cell.
+    random = Random(402)
+    today = date.fromisoformat(snapshot['usage']['date'])
+    days = []
+    for offset in range(260, 0, -1):
+        count = random.choice([0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 6, 8, 12])
+        if count or offset < 12:
+            days.append(dict(date=(today - timedelta(days=offset)).isoformat(), count=count or 1))
+    days.append(dict(date=today.isoformat(), count=snapshot['usage']['count']))
+    data['activityDays'] = days
+    data['totalUsage'] = dict(count=sum(day['count'] for day in days), sourceCharCount=109238, captureDurationMs=47520000)
     snapshot['dictionary'] = dict(version=1, entries=[dict(id=f'demo-word-{i}', term=term,
         createdAt=timestamp, updatedAt=timestamp) for i, term in enumerate([
             'SpeakMode', 'Tauri', 'WebView2', 'TypeScript', 'Qwen', 'API', '大语言模型', '人机交互', '语音输入'])])
@@ -102,7 +115,7 @@ def main():
         browser = p.chromium.launch(channel='msedge', headless=True)
         try:
             context = browser.new_context(viewport=dict(width=1360, height=900),
-                device_scale_factor=1, locale='zh-CN', reduced_motion='reduce')
+                device_scale_factor=1, locale='zh-CN', timezone_id='Asia/Shanghai', reduced_motion='reduce')
             context.add_init_script(bridge(demo_fixture()))
 
             def route(request):
@@ -114,6 +127,8 @@ def main():
 
             context.route('**/*', route)
             page = context.new_page()
+            # The ledger only accepts dates matching the device's local day.
+            page.clock.set_fixed_time("2026-11-10T06:30:00Z")
             page.on('pageerror', lambda error: errors.append(str(error)))
 
             def capture(name, selector=None):
@@ -130,6 +145,10 @@ def main():
             page.goto(URL, wait_until='networkidle')
             page.screenshot(path=str(run_dir / 'initial-ui.png'))
             expect(page.locator('.home-hero h1')).to_be_visible()
+            expect(page.locator('.usage-metric dd').nth(1)).to_contain_text('1')
+            page.get_by_role('button', name='累计', exact=True).click()
+            expect(page.locator('.usage-metric dd').first).to_contain_text('109,238')
+            expect(page.locator('.activity-grid')).to_be_visible()
             capture('home.png')
 
             page.get_by_role('button', name='场合：邮件沟通，更改用于下一次口述', exact=True).click()
@@ -155,8 +174,8 @@ def main():
             capture('personalization.png')
 
             page.get_by_role('button', name='设置', exact=True).click()
-            expect(page.get_by_role('combobox', name='语音识别供应商', exact=True)).to_be_visible()
-            page.get_by_role('combobox', name='文字整理供应商', exact=True).scroll_into_view_if_needed()
+            page.get_by_role('navigation', name='设置分类').get_by_role('button', name='云端服务', exact=True).click()
+            expect(page.locator('#settings-provider h2').first).to_be_in_viewport(ratio=1)
             page.get_by_role('combobox', name='文字整理供应商', exact=True).click()
             expect(page.get_by_role('option', name='DeepSeek', exact=True)).to_be_visible()
             capture('providers.png')

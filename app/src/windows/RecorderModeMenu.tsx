@@ -40,13 +40,13 @@ export function RecorderModeMenu({identity,canSelect,busy,open:menuOpen,onOpenCh
  return <Popover.Root open={menuOpen} onOpenChange={setMenu}>
   <Popover.Anchor className="recorder-mode-anchor" aria-hidden="true" />
     <Popover.Content ref={setElement} avoidCollisions={false} side="top" align="start" sideOffset={10}
-     className="recorder-mode-menu" data-motion={'instant'} role="menu" aria-label="选择本次场合"
+     className="recorder-mode-menu" role="menu" aria-label="选择本次场合"
      onFocusCapture={event=>{const target=event.target;if(target instanceof HTMLButtonElement&&target.classList.contains('recorder-mode-option')){focusedChoice.current=target;setPreviewMode(target.dataset.modeId??null);}}}
      onKeyDownCapture={event=>{if(event.key==='Tab')setMenu(false);}}
      onPointerLeave={()=>setPreviewMode(focusedChoice.current?.dataset.modeId??current)}
      onOpenAutoFocus={event=>event.preventDefault()}>
-     <div className="recorder-mode-heading"><span>本次场合</span><span className="recorder-mode-scope">仅本次</span></div>
-     {<p className="recorder-mode-notice" role="status">结束前请切回输入窗口，无法确认位置时会保留成稿。</p>}
+     <div className="recorder-mode-heading"><span>选择场合</span><span className="recorder-mode-scope">仅本次</span></div>
+     <p className="recorder-mode-notice" role="status">结束前请切回输入窗口。<br/>无法确认位置时，会保留成稿。</p>
      <div className="recorder-mode-options" role="group" aria-label="本次使用场合" onKeyDown={event=>{
       if(!["ArrowDown","ArrowUp","Home","End"].includes(event.key))return;
       event.preventDefault();
@@ -68,7 +68,9 @@ export function RecorderModeMenu({identity,canSelect,busy,open:menuOpen,onOpenCh
        </button>
       </Fragment>)}
      </div>
-     <div className="recorder-mode-preview" aria-hidden="true"><ModeIcon mode={preview.id}/><span>{isPersonalMode(preview.id)?preview.name:preview.caption}</span></div>
+     <div className="recorder-mode-preview" aria-hidden="true">
+      {isPersonalMode(preview.id)?<span>{preview.name}</span>:<><ModeIcon mode={preview.id}/><span>{preview.caption}</span></>}
+     </div>
     </Popover.Content>
  </Popover.Root>;
 }

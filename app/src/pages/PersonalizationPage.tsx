@@ -1,6 +1,6 @@
-import {Fragment,useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {Fragment,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {AlertDialog,Button,Checkbox,Select,Switch,TextArea,TextField} from '@radix-ui/themes';
-import {ArrowRightIcon,CheckIcon,ChevronDownIcon,MixerHorizontalIcon,PersonIcon,ReaderIcon,ReloadIcon,TrashIcon} from '@radix-ui/react-icons';
+import {ArrowRightIcon,CheckIcon,ChevronDownIcon,ChevronRightIcon,GlobeIcon,Pencil2Icon,PersonIcon,ReaderIcon,ReloadIcon,TrashIcon} from '@radix-ui/react-icons';
 import {useDesktop} from '../services/DesktopProvider';
 import {useNavigationGuard} from '../components/NavigationGuard';
 import {PageHeading} from '../components/ui';
@@ -31,12 +31,23 @@ export function PersonalizationPage({onDictionary,onSettings,onSkip}:{onDictiona
  const [editing,setEditing]=useState(false),[tab,setTab]=useState<'background'|'style'|'scope'>('background'),[profileId,setProfileId]=useState<string|null>(null),[styleScene,setStyleScene]=useState<AppWritingScene|'global'>('global');
  const [deleteProfile,setDeleteProfile]=useState<string|null>(null),[conflictVersion,setConflictVersion]=useState<number|null>(null),[latestConflict,setLatestConflict]=useState<ConfigRead|null>(null);
  const [comparison,setComparison]=useState<PersonalizationComparison|null>(null),[comparing,setComparing]=useState(false),[cancelPending,setCancelPending]=useState(false),[compareError,setCompareError]=useState(''),[feedback,setFeedback]=useState<PersonalizationVerdict|null>(null),[feedbackBusy,setFeedbackBusy]=useState(false);
- const [sourceKind,setSourceKind]=useState<'sample'|'paste'|'history'>('sample'),[text,setText]=useState('今天同步三件事。登录页已经完成。支付页还在联调，预计周五完成。发布前先补一轮回归测试，通过以后再上线。'),[historyId,setHistoryId]=useState(''),[modeId,setModeId]=useState(desktop.preferences.defaultModeId);
+ const [sourceKind,setSourceKind]=useState<'sample'|'paste'|'history'>('sample'),[pastedText,setPastedText]=useState(''),[sampleText,setSampleText]=useState('今天同步三件事。登录页已经完成。支付页还在联调，预计周五完成。发布前先补一轮回归测试，通过以后再上线。'),[historyId,setHistoryId]=useState(''),[modeId,setModeId]=useState(desktop.preferences.defaultModeId);
+ const text=sourceKind==='paste'?pastedText:sampleText;
+ function resetTrial(){setComparison(null);setCompareError('');setFeedback(null);}
  const mounted=useRef(false),readRun=useRef(0),statsRun=useRef(0),operation=useRef<string|null>(null),cancelRequested=useRef(false),savingRef=useRef(false),compareRef=useRef(false),draftRef=useRef(draft),savedRef=useRef(saved);
  useEffect(()=>{setComparison(previous=>clearDeletedPersonalizationReferences(previous,desktop.personalizationReferences));},[desktop.personalizationReferences]);
  draftRef.current=draft;savedRef.current=saved;
  const dirty=Boolean(saved&&draft&&JSON.stringify(savedWithoutCapability(saved))!==JSON.stringify(draft));
  const invalid=draft?personalizationError(draft):'';
+ const savebar=useRef<HTMLDivElement>(null);
+ function keepFieldVisible(){
+  const field=document.activeElement;
+  if(!savebar.current||!(field instanceof HTMLElement)||!field.closest('.personalization-editor'))return;
+  const fieldRect=field.getBoundingClientRect(),barRect=savebar.current.getBoundingClientRect();
+  if(fieldRect.bottom>barRect.top-8)field.scrollIntoView({block:'center',behavior:'instant'});
+ }
+ // The sticky bar appears on the first change and grows with validation errors.
+ useLayoutEffect(keepFieldVisible,[dirty,invalid,saveError]);
  const active=draft?.profiles.find(profile=>profile.id===draft.activeProfileId);
  const edited=draft?.profiles.find(profile=>profile.id===profileId);
  const read=useCallback(async()=>{
@@ -105,15 +116,69 @@ export function PersonalizationPage({onDictionary,onSettings,onSkip}:{onDictiona
  const selectedHistory=desktop.records.find(record=>record.id===historyId);
  const trialScene:AppWritingScene=scenes.includes(modeId as AppWritingScene)?modeId as AppWritingScene:'general';
  const sceneApplicable=saved?hasPersonalizationForScene(saved,trialScene):false;
- const compareAllowed=Boolean(sceneApplicable&&saved?.enabled&&!dirty&&desktop.provider.configured&&saved?.capability?.supported!==false&&(sourceKind==='history'?historyId:text.trim())&&!blocked);
- return <div className="personalization-page">
-  <header className="personalization-heading"><PageHeading title="个性化" description="了解你的工作与习惯，让成稿更符合你。"/><label className="personalization-master">使用我的画像<Switch checked={draft?.enabled??false} disabled={!desktop.available||!contentReady||saving} onCheckedChange={enabled=>{if(!enabled&&comparing)void disableDuringComparison();else update(config=>{config.enabled=enabled;});}}/></label></header>
+ const trialHint=dirty?'请先保存画像修改，再运行对照。'
+  :!saved?.enabled?'启用并保存“使用我的画像”，即可试写，无需填写职业。'
+  :!desktop.provider.configured?'请先在设置中配置云端服务。'
+  :saved.capability?.supported===false?'请在设置中选择支持画像的整理服务。'
+  :sourceKind==='history'&&!selectedHistory?desktop.records.length?'请选择一条历史记录。':'没有可选的历史记录，请使用示例或粘贴文字。'
+  :sourceKind!=='history'&&!text.trim()?'请先输入试写内容。':'';
+ const compareAllowed=sceneApplicable&&!trialHint&&!blocked;
+ function discard(){
+  if(!saved)return;
+  setDraft(savedWithoutCapability(saved));
+  if(!saved.profiles.some(profile=>profile.id===profileId))setProfileId(saved.activeProfileId??saved.profiles[0]?.id??null);
+  if(!saved.profiles.length&&tab==='background')setEditing(false);
+  setSaveError('');setConflictVersion(null);setLatestConflict(null);setNotice('已放弃修改。');
+ }
+ return <div className="personalization-page" onKeyDown={event=>{
+  if(event.defaultPrevented||event.nativeEvent.isComposing||event.altKey||event.shiftKey||!event.ctrlKey||event.key.toLowerCase()!=='s')return;
+  event.preventDefault();
+  if(!event.repeat&&dirty&&!invalid&&!blocked&&deleteProfile===null)void save().catch(()=>{});
+ }}>
+  <header className="personalization-heading"><PageHeading title="个性化" description="选择工作背景和表达习惯，看看同一段口述会怎样成稿。"/><label className="personalization-master">使用我的画像<Switch checked={draft?.enabled??false} disabled={!desktop.available||!contentReady||saving} onCheckedChange={enabled=>{if(!enabled&&comparing)void disableDuringComparison();else update(config=>{config.enabled=enabled;});}}/></label></header>
   <p className="personalization-notice" role="status" aria-live="polite">{notice||(!desktop.available?'请在桌面应用中建立画像。你可以随时跳过，正常录音和整理不受影响。':loading?'正在读取画像…':'')}</p>
   {readError&&<div className="personalization-error" role="alert"><p>{readError}</p><Button variant="soft" onClick={()=>navigation.request(()=>void read())}>重新读取</Button></div>}
   {saved?.capability?.supported===false&&<p role="status" className="personalization-warning">当前整理配置尚不支持画像。你仍可保存设置，使用基础整理；请在服务设置中选择支持的配置。</p>}
-  {!contentReady?<section className="personalization-empty"><PersonIcon/><h2>{loading?'正在连接你的设置':'你的写作习惯，由你来定义'}</h2><p>添加工作背景，或直接选择表达习惯。所有信息都可以修改、停用或删除。</p></section>:draft&&<>
-   {!draft.profiles.length&&!editing?<section className="personalization-intro surface"><div><span className="personalization-kicker">从你熟悉的工作开始</span><h2>你负责说清楚想法，<br/>让整理更懂你的表达。</h2><p>职业帮助理解领域词；表达习惯决定句子、语气和分段。先选一个起点，所有建议都由你决定。</p></div><div className="personalization-templates">{templates.map((template,index)=><button disabled={blocked} key={template.name} onClick={()=>addProfile(index)}>{template.name}<ArrowRightIcon/></button>)}<Button variant="ghost" disabled={blocked} onClick={()=>{setEditing(true);setTab('style');}}>先只设置表达习惯</Button><Button variant="ghost" color="gray" onClick={onSkip}>稍后设置</Button></div></section>:<section className="personalization-current surface"><span className="personalization-avatar"><PersonIcon/></span><div><span className="personalization-caption">当前身份</span><Select.Root value={draft.activeProfileId??'none'} onValueChange={id=>update(config=>{config.activeProfileId=id==='none'?null:id;})} disabled={blocked}><Select.Trigger aria-label="当前身份"/><Select.Content><Select.Item value="none">仅使用表达习惯</Select.Item>{draft.profiles.map(profile=><Select.Item value={profile.id} key={profile.id}>{profile.name}</Select.Item>)}</Select.Content></Select.Root><p>{active?`职业背景用于：${active.scenes.map(scene=>sceneNames[scene]).join('、')||'尚未选择场合'}。`:'无需填写职业，通用表达习惯也可以单独生效。'}{!draft.enabled?'画像已停用。':''}</p></div><Button variant="soft" color="gray" disabled={blocked} onClick={()=>{setProfileId(draft.activeProfileId??draft.profiles[0]?.id??null);setEditing(!editing);}}>{editing?'收起编辑':'编辑画像'}</Button></section>}
-   {editing&&<section className="personalization-editor surface" aria-label="编辑个性化设置"><div className="personalization-tabs" role="tablist" aria-label="画像设置">{([['background','工作背景'],['style','表达习惯'],['scope','作用范围']] as const).map(([value,label])=><button key={value} id={`personalization-tab-${value}`} role="tab" aria-controls={`personalization-panel-${value}`} aria-selected={tab===value} tabIndex={tab===value?0:-1} onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();const keys=['background','style','scope'] as const,index=keys.indexOf(tab),next=keys[(index+(event.key==='ArrowRight'?1:2))%3];setTab(next);document.getElementById(`personalization-tab-${next}`)?.focus();}}} onClick={()=>setTab(value)}>{label}</button>)}</div>
+  {!contentReady?<section className="personalization-empty sm-dotted"><PersonIcon/><h2>{loading?'正在连接你的设置':'你的写作习惯，由你来定义'}</h2><p>添加工作背景，或直接选择表达习惯。所有信息都可以修改、停用或删除。</p></section>:draft&&<div className="personalization-content sm-dotted">
+   <div className="personalization-overview" data-compact={!editing&&draft.profiles.length>0&&!dirty&&!saveError}>
+   {!draft.profiles.length&&!editing?<section className="personalization-intro surface">
+    <div>
+     <span className="personalization-kicker"><PersonIcon/>新建身份</span>
+     <h2>从你的工作开始</h2>
+     <p>选择一个模板，补充常用术语和写作场景。也可以跳过身份，直接设置句子长短、语气和分段。</p>
+     <div className="personalization-actions">
+      <Button variant="soft" disabled={blocked} onClick={()=>{setEditing(true);setTab('style');}}>先只设置表达习惯</Button>
+      <Button variant="ghost" color="gray" onClick={onSkip}>稍后设置</Button>
+     </div>
+    </div>
+    <div className="personalization-templates">
+     {templates.map((template,index)=><button type="button" disabled={blocked} key={template.name} onClick={()=>addProfile(index)}>
+      {template.name}<ArrowRightIcon aria-hidden="true"/>
+     </button>)}
+    </div>
+   </section>:<section className="personalization-current surface">
+    <header>
+     <span className="personalization-avatar"><PersonIcon/></span>
+     <h2>当前身份</h2>
+     <Button variant="soft" aria-expanded={editing} disabled={blocked} onClick={()=>{
+      setProfileId(draft.activeProfileId??draft.profiles[0]?.id??null);
+      setEditing(!editing);
+     }}><Pencil2Icon aria-hidden="true"/>{editing?'收起编辑':'编辑画像'}</Button>
+    </header>
+    <Select.Root value={draft.activeProfileId??'none'} onValueChange={id=>update(config=>{config.activeProfileId=id==='none'?null:id;})} disabled={blocked}>
+     <Select.Trigger aria-label="当前身份" className="personalization-identity" variant="ghost"/>
+     <Select.Content>
+      <Select.Item value="none">仅使用表达习惯</Select.Item>
+      {draft.profiles.map(profile=><Select.Item value={profile.id} key={profile.id}>{profile.name}</Select.Item>)}
+     </Select.Content>
+    </Select.Root>
+    <div className="personalization-scope-summary">
+     {!draft.enabled?<span>画像已停用。</span>:active?.scenes.length?
+      <><span>应用于</span>{active.scenes.map(scene=><span key={scene} className="personalization-scene">{sceneNames[scene]}</span>)}</>:
+      <span>{active?'尚未选择场合，可在「作用范围」中设置。':'未选择身份，只使用通用表达习惯。'}</span>}
+    </div>
+   </section>}
+   {editing&&<section className="personalization-editor surface" aria-label="编辑个性化设置" onFocus={event=>{if(event.target.matches(':focus-visible'))keepFieldVisible();}}><div className="personalization-tabs" role="tablist" aria-label="画像设置">{([['background','工作背景'],['style','表达习惯'],['scope','作用范围']] as const).map(([value,label])=><button key={value} id={`personalization-tab-${value}`} role="tab" aria-controls={`personalization-panel-${value}`} aria-selected={tab===value} tabIndex={tab===value?0:-1} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const keys=['background','style','scope'] as const,index=keys.indexOf(tab),next=keys[event.key==='Home'?0:event.key==='End'?keys.length-1:(index+(event.key==='ArrowRight'?1:2))%3];setTab(next);document.getElementById(`personalization-tab-${next}`)?.focus();}}} onClick={()=>setTab(value)}>{label}</button>)}</div>
     <fieldset disabled={blocked} className="personalization-fieldset"><div id={`personalization-panel-${tab}`} role="tabpanel" aria-labelledby={`personalization-tab-${tab}`}>
     {tab==='background'&&<><div className="personalization-profile-toolbar"><label>编辑身份<Select.Root value={profileId??'none'} onValueChange={setProfileId}><Select.Trigger aria-label="要编辑的身份"/><Select.Content><Select.Item value="none" disabled>选择身份</Select.Item>{draft.profiles.map(profile=><Select.Item value={profile.id} key={profile.id}>{profile.name}</Select.Item>)}</Select.Content></Select.Root></label><Select.Root value="" onValueChange={value=>addProfile(Number(value))} disabled={draft.profiles.length>=3||blocked}><Select.Trigger placeholder="添加身份" aria-label="添加身份"/><Select.Content>{templates.map((template,index)=><Select.Item key={template.name} value={String(index)}>{template.name}</Select.Item>)}</Select.Content></Select.Root><small>{draft.profiles.length} / 3</small></div>
      {edited?<><div className="personalization-form-grid"><Field label="身份名称" value={edited.name} limit={80} onChange={name=>updateProfile({name})}/><Field label="职业" value={edited.profession} limit={80} placeholder="例如：软件开发、银行客户经理" onChange={profession=>updateProfile({profession})}/><Field label="细分领域" value={edited.domain} limit={120} placeholder="例如：AI／后端、信贷分析" onChange={domain=>updateProfile({domain})}/><Field label="主要沟通对象" value={edited.audience} limit={120} placeholder="例如：同事、客户、研究伙伴" onChange={audience=>updateProfile({audience})}/></div><Field label="工作描述（可选）" value={edited.description} multiline limit={300} placeholder="用一两句话描述你的工作方向，无需填写完整履历。" onChange={description=>updateProfile({description})}/><label className="personalization-field">常见任务<span className="personalization-caption">最多 8 项，用顿号分隔。用于说明常见用途，不代替本次选择。</span><TaskInput key={edited.id} value={edited.tasks} onChange={tasks=>updateProfile({tasks})}/></label><Field label="补充表达要求（可选）" value={edited.instructions} multiline limit={500} placeholder="例如：工作文档里的独立事项可以分点。不要在这里写要自动补入的经历或事实。" onChange={instructions=>updateProfile({instructions})}/><div className="personalization-profile-footer"><p>领域背景帮助理解你说过的内容，具体事实仍以本次口述为准。</p><Button variant="ghost" color="red" onClick={()=>setDeleteProfile(edited.id)}><TrashIcon/>删除身份</Button></div></>:<p className="personalization-caption">可以添加一个身份，也可以直接设置表达习惯。</p>}</>}
@@ -123,25 +188,42 @@ export function PersonalizationPage({onDictionary,onSettings,onSkip}:{onDictiona
     {tab==='scope'&&<><h3>身份背景在哪些场合使用？</h3><p className="personalization-caption">通用表达习惯独立生效。职业背景只用于当前身份选中的场合；普通聊天默认不勾选。</p>{draft.profiles.length>0?<><Select.Root value={profileId??draft.profiles[0]?.id} onValueChange={setProfileId}><Select.Trigger aria-label="设置作用范围的身份"/><Select.Content>{draft.profiles.map(profile=><Select.Item value={profile.id} key={profile.id}>{profile.name}</Select.Item>)}</Select.Content></Select.Root>{(edited??draft.profiles[0])&&<div className="personalization-scenes">{scenes.map(scene=>{const profile=edited??draft.profiles[0];return <label key={scene}><Checkbox checked={profile.scenes.includes(scene)} onCheckedChange={checked=>update(config=>{const target=config.profiles.find(item=>item.id===profile.id);if(target)target.scenes=checked?[...target.scenes,scene]:target.scenes.filter(value=>value!==scene);})}/>{sceneNames[scene]}</label>;})}</div>}</>:<p>尚未添加身份；当前只使用表达习惯。</p>}<div className="personalization-priority"><strong>遇到不同要求时</strong><p>保留事实与原意 → 本次明确要求 → 已有场合规则 → 此场合习惯 → 通用习惯。</p><p>自由补充要求可能与已有规则冲突，试写可以帮助你检查；当前不会自动识别所有文字冲突。</p></div></>}
     </div></fieldset>
    </section>}
-   {(dirty||saveError)&&<div className="personalization-savebar"><div><strong>{saving?'正在保存…':'有尚未保存的修改'}</strong><span>保存后用于下一次整理。停用或删除会取消引用画像的未完成任务。</span>{(saveError||invalid)&&<p role="alert">{saveError||invalid}</p>}{latestConflict&&conflictVersion!==null&&<details><summary>查看最新设置，再决定是否覆盖</summary><p>最新 v{latestConflict.version} · {latestConflict.enabled?'已启用':'已停用'} · 当前身份：{latestConflict.profiles.find(profile=>profile.id===latestConflict.activeProfileId)?.name??'仅表达习惯'}</p><ul>{latestConflict.profiles.map(profile=><li key={profile.id}><strong>{profile.name}</strong><p>职业：{profile.profession||'未填写'} · 领域：{profile.domain||'未填写'} · 对象：{profile.audience||'未填写'}</p><p>描述：{profile.description||'未填写'}；任务：{profile.tasks.join('、')||'未填写'}；补充：{profile.instructions||'无'}；场合：{profile.scenes.map(scene=>sceneNames[scene]).join('、')||'未选择'}</p></li>)}</ul><p>最新通用习惯：{({default:'按场合决定',concise:'更紧凑',complete:'完整句子'} as const)[latestConflict.preferences.sentenceStyle]}／{latestConflict.preferences.tone==='formal'?'正式':'自然'}；单独覆盖 {latestConflict.sceneOverrides.length} 个场合。以下操作将以当前完整草稿覆盖最新设置。</p><StyleSummary value={latestConflict.preferences}/>{latestConflict.sceneOverrides.map(item=><div key={item.scene}><strong>{sceneNames[item.scene]}场合覆盖</strong><StyleSummary value={item.preferences}/></div>)}</details>}{conflictVersion!==null&&<Button variant="ghost" color="gray" onClick={()=>{update(config=>{config.version=conflictVersion;});setConflictVersion(null);setSaveError('草稿仍保留，已更新保存版本。请核对所有字段后再次保存。');}}>确认用当前草稿覆盖 v{conflictVersion}</Button>}</div><Button variant="soft" color="gray" disabled={saving||comparing} onClick={()=>{setDraft(savedWithoutCapability(saved!));setSaveError('');setConflictVersion(null);}}>放弃修改</Button><Button disabled={!dirty||Boolean(invalid)||comparing} loading={saving} onClick={()=>void save().catch(()=>{})}><CheckIcon/>保存修改</Button></div>}
-   <section className="personalization-linked surface"><div><ReaderIcon/><h2>常用词汇与语言</h2></div><p>沿用你已经保存的词典和语言设置。日期跟随正文语言：中文“2026年10月23日”，英文完整日期“2026-10-23”。</p><div className="personalization-actions"><Button variant="soft" color="gray" onClick={onDictionary}>打开个人词典<ArrowRightIcon/></Button><Button variant="ghost" color="gray" onClick={onSettings}>成稿语言：{desktop.preferences.appWriting.outputLanguage==='english'?'英文':'跟随口述'}<ArrowRightIcon/></Button></div></section>
-   <section className="personalization-trial surface" aria-labelledby="personalization-trial-title"><header className="section-heading"><div><span className="personalization-kicker">用自己的话验证</span><h2 id="personalization-trial-title">看看画像能帮到哪里</h2></div><MixerHorizontalIcon/></header><p className="personalization-caption">固定同一段原文、场合、语言和当前服务，基础组关闭画像，另一组使用保存的画像。试写不读取其他应用中的输入内容，结果只留在这里。</p><fieldset disabled={comparing||saving||!desktop.available} className="personalization-fieldset"><div className="personalization-trial-controls"><Select.Root value={sourceKind} onValueChange={value=>{setSourceKind(value as typeof sourceKind);setComparison(null);}}><Select.Trigger aria-label="试写内容来源"/><Select.Content><Select.Item value="sample">示例口述</Select.Item><Select.Item value="paste">粘贴文字</Select.Item><Select.Item value="history">从历史选择</Select.Item></Select.Content></Select.Root><Select.Root value={modeId} onValueChange={value=>{setModeId(value);setComparison(null);}}><Select.Trigger aria-label="试写场合"/><Select.Content>{desktop.modes.map(mode=><Select.Item key={mode.id} value={mode.id}>{mode.name}</Select.Item>)}</Select.Content></Select.Root></div>{sourceKind==='history'?<><Select.Root value={historyId||'none'} onValueChange={value=>{setHistoryId(value);setComparison(null);}}><Select.Trigger placeholder="选择一条历史记录" aria-label="用于对照的历史记录"/><Select.Content><Select.Item value="none" disabled>选择历史记录</Select.Item>{desktop.records.map(record=><Select.Item key={record.id} value={record.id}>{record.title.slice(0,50)}</Select.Item>)}</Select.Content></Select.Root>{selectedHistory&&<p className="personalization-caption">使用这条记录完整的识别原文，不使用修改后的成稿。此处显示已加载的最近记录。</p>}</>:<TextArea value={text} onChange={event=>{setText(event.target.value);setComparison(null);}} aria-label="试写口述原文" rows={4} placeholder="粘贴一段你真正想表达的话…"/>}</fieldset>
-    {saved?.enabled&&!sceneApplicable&&<p className="personalization-warning">{sceneNames[trialScene]}场合目前没有可参考的画像内容。可选择身份已启用的场合，或保存一条通用表达习惯。</p>}<div className="personalization-trial-run"><p>将使用当前文字服务运行两组整理，每组可能包含复核或修复调用。{saved?.capability?.modelQuality==='notEvaluated'?'当前模型已接入协议，画像效果尚未实测。':''}</p>{comparing?<Button color="gray" variant="soft" disabled={cancelPending} onClick={()=>void cancel()}>{cancelPending?'正在取消…':'取消对照'}</Button>:<Button disabled={!compareAllowed} onClick={()=>void compare()}>对比整理<ArrowRightIcon/></Button>}</div>
-    {(!saved?.enabled||dirty)&&<p className="personalization-caption">{dirty?'请先保存画像修改，再运行对照。':'启用并保存“使用我的画像”，即可试写；无需填写职业。'}</p>}
+   {(dirty||saveError)&&<div className="personalization-savebar" ref={savebar}><div><strong>{saving?'正在保存…':'有尚未保存的修改'}</strong><span>保存后用于下一次整理。停用或删除会取消引用画像的未完成任务。</span>{(saveError||invalid)&&<p role="alert">{saveError||invalid}</p>}{latestConflict&&conflictVersion!==null&&<details><summary>查看最新设置，再决定是否覆盖</summary><p>最新 v{latestConflict.version} · {latestConflict.enabled?'已启用':'已停用'} · 当前身份：{latestConflict.profiles.find(profile=>profile.id===latestConflict.activeProfileId)?.name??'仅表达习惯'}</p><ul>{latestConflict.profiles.map(profile=><li key={profile.id}><strong>{profile.name}</strong><p>职业：{profile.profession||'未填写'} · 领域：{profile.domain||'未填写'} · 对象：{profile.audience||'未填写'}</p><p>描述：{profile.description||'未填写'}；任务：{profile.tasks.join('、')||'未填写'}；补充：{profile.instructions||'无'}；场合：{profile.scenes.map(scene=>sceneNames[scene]).join('、')||'未选择'}</p></li>)}</ul><p>最新通用习惯：{({default:'按场合决定',concise:'更紧凑',complete:'完整句子'} as const)[latestConflict.preferences.sentenceStyle]}／{latestConflict.preferences.tone==='formal'?'正式':'自然'}；单独覆盖 {latestConflict.sceneOverrides.length} 个场合。以下操作将以当前完整草稿覆盖最新设置。</p><StyleSummary value={latestConflict.preferences}/>{latestConflict.sceneOverrides.map(item=><div key={item.scene}><strong>{sceneNames[item.scene]}场合覆盖</strong><StyleSummary value={item.preferences}/></div>)}</details>}{conflictVersion!==null&&<Button variant="ghost" color="gray" onClick={()=>{update(config=>{config.version=conflictVersion;});setConflictVersion(null);setSaveError('草稿仍保留，已更新保存版本。请核对所有字段后再次保存。');}}>确认用当前草稿覆盖 v{conflictVersion}</Button>}</div><Button variant="soft" color="gray" disabled={saving||comparing} onClick={discard}>放弃修改</Button><Button aria-keyshortcuts="Control+S" title="保存修改 (Ctrl + S)" disabled={!dirty||Boolean(invalid)||comparing} loading={saving} onClick={()=>void save().catch(()=>{})}><CheckIcon/>保存修改</Button></div>}
+   <section className="personalization-linked surface">
+    <h2>常用词汇与语言</h2>
+    <button type="button" onClick={onDictionary} aria-label="打开个人词典">
+     <ReaderIcon aria-hidden="true"/>个人词典
+     <span>{desktop.dictionary?`${desktop.dictionary.entries.length} 个词条`:'管理词条'}</span><ChevronRightIcon aria-hidden="true"/>
+    </button>
+    <button type="button" onClick={onSettings}>
+     <GlobeIcon aria-hidden="true"/>成稿语言
+     <span>{desktop.preferences.appWriting?.outputLanguage==='english'?'英文':'跟随口述'}</span><ChevronRightIcon aria-hidden="true"/>
+    </button>
+   </section>
+   </div>
+   <section className="personalization-trial surface" aria-labelledby="personalization-trial-title">
+    <h2 id="personalization-trial-title">对比试写</h2>
+    <p className="personalization-caption">同一段口述会生成基础版和个性化版，差异会高亮显示。试写不读取其他应用中的输入内容，结果只留在这里。</p>
+    <fieldset disabled={comparing||saving||!desktop.available} className="personalization-fieldset"><div className="personalization-trial-controls"><Select.Root value={sourceKind} onValueChange={value=>{setSourceKind(value as typeof sourceKind);resetTrial();}}><Select.Trigger aria-label="试写内容来源" variant="ghost"/><Select.Content><Select.Item value="sample">示例口述</Select.Item><Select.Item value="paste">粘贴文字</Select.Item><Select.Item value="history">从历史选择</Select.Item></Select.Content></Select.Root><Select.Root value={modeId} onValueChange={value=>{setModeId(value);resetTrial();}}><Select.Trigger aria-label="试写场合" variant="ghost"/><Select.Content>{desktop.modes.map(mode=><Select.Item key={mode.id} value={mode.id}>{mode.name}</Select.Item>)}</Select.Content></Select.Root></div>{sourceKind==='history'?<><Select.Root value={historyId||'none'} onValueChange={value=>{setHistoryId(value);resetTrial();}}><Select.Trigger placeholder="选择一条历史记录" aria-label="用于对照的历史记录"/><Select.Content><Select.Item value="none" disabled>选择历史记录</Select.Item>{desktop.records.map(record=><Select.Item key={record.id} value={record.id}>{record.title.slice(0,50)}</Select.Item>)}</Select.Content></Select.Root>{selectedHistory&&<p className="personalization-caption">使用这条记录完整的识别原文，不使用修改后的成稿。此处显示已加载的最近记录。</p>}</>:<TextArea value={text} onChange={event=>{if(sourceKind==='paste')setPastedText(event.target.value);else setSampleText(event.target.value);resetTrial();}} aria-label="试写口述原文" rows={4} placeholder="粘贴一段你真正想表达的话…"/>}</fieldset>
+    {saved?.enabled&&!sceneApplicable&&<p className="personalization-warning">{sceneNames[trialScene]}场合目前没有可参考的画像内容。可选择身份已启用的场合，或保存一条通用表达习惯。</p>}<div className="personalization-trial-run"><p>当前文字服务将处理两份成稿，复核或修复可能产生额外调用。{saved?.capability?.modelQuality==='notEvaluated'?'当前模型已接入协议，画像效果尚未实测。':''}</p>{comparing?<Button color="gray" variant="soft" disabled={cancelPending} onClick={()=>void cancel()}>{cancelPending?'正在取消…':'取消对照'}</Button>:<Button disabled={!compareAllowed} aria-describedby={trialHint?'trial-hint':undefined} onClick={()=>void compare()}>对比整理<ArrowRightIcon/></Button>}</div>
+    {trialHint&&<p className="personalization-caption" id="trial-hint" role="status">{trialHint}</p>}
     {compareError&&<p className="personalization-error" role="alert">{compareError}</p>}
     {comparing&&<p role="status" className="personalization-running"><ReloadIcon/>正在整理两份真实结果，原文已固定…</p>}
     {comparison&&<Comparison result={clearDeletedPersonalizationReferences(comparison,desktop.personalizationReferences)} feedback={feedback} busy={feedbackBusy} onFeedback={verdict=>void rate(verdict)}/>}
-    {!comparison&&!comparing&&<div className="personalization-compare-empty"><span>基础整理</span><span>应用我的画像</span><p>运行后查看两份真实结果和差异。相同的结果也会如实显示。</p></div>}
    </section>
    <section className="personalization-statistics surface" aria-labelledby="personalization-stats-title"><header className="section-heading"><h2 id="personalization-stats-title">使用记录</h2><Select.Root value={window} onValueChange={value=>setWindow(value as 'week'|'all')}><Select.Trigger aria-label="统计时间范围"/><Select.Content><Select.Item value="week">最近 7 天</Select.Item><Select.Item value="all">全部时间</Select.Item></Select.Content></Select.Root></header>{statsError?<div className="personalization-error" role="alert"><p>{statsError}</p><Button variant="soft" onClick={()=>void readStats()}>重新读取统计</Button></div>:stats?<StatisticsView stats={stats}/>:<p role="status" className="personalization-caption">{statsLoading?'正在读取统计…':'还没有使用记录。'}</p>}</section>
-  </>}
+  </div>}
   <AlertDialog.Root open={deleteProfile!==null} onOpenChange={open=>{if(!open)setDeleteProfile(null);}}><AlertDialog.Content maxWidth="460px"><AlertDialog.Title>删除这个身份？</AlertDialog.Title><AlertDialog.Description>删除后点击“保存修改”才会生效，并取消引用此身份的未完成任务。个人词典与历史正文保留，已保存的参考详情将按删除策略清除。</AlertDialog.Description><div className="personalization-actions"><AlertDialog.Cancel><Button variant="soft" color="gray">保留身份</Button></AlertDialog.Cancel><Button color="red" onClick={()=>{update(config=>{config.profiles=config.profiles.filter(profile=>profile.id!==deleteProfile);if(config.activeProfileId===deleteProfile)config.activeProfileId=null;});setProfileId(null);setDeleteProfile(null);}}>从草稿删除</Button></div></AlertDialog.Content></AlertDialog.Root>
  </div>;
 }
 
 function savedWithoutCapability(config:ConfigRead):PersonalizationConfig {const {version,enabled,activeProfileId,profiles,preferences,sceneOverrides}=config;return copy({version,enabled,activeProfileId,profiles,preferences,sceneOverrides});}
 function Field({label,value,limit,onChange,placeholder,multiline=false}:{label:string;value:string;limit:number;onChange:(value:string)=>void;placeholder?:string;multiline?:boolean}){
- const tooLong=count(value)>limit;return <label className="personalization-field">{label}{multiline?<TextArea value={value} rows={3} aria-invalid={tooLong} onChange={event=>onChange(event.target.value)} placeholder={placeholder}/>:<TextField.Root value={value} aria-invalid={tooLong} onChange={event=>onChange(event.target.value)} placeholder={placeholder}/>}<small data-invalid={tooLong}>{count(value)} / {limit} 字{tooLong?' · 请缩短，草稿不会被截断':''}</small></label>;
+ const length=count(value),tooLong=length>limit;
+ return <label className="personalization-field">
+  <span className="personalization-field-heading">{label}<small data-invalid={tooLong}>{length} / {limit} 字{tooLong?' · 请缩短，草稿不会被截断':''}</small></span>
+  {multiline?<TextArea value={value} rows={3} aria-invalid={tooLong} onChange={event=>onChange(event.target.value)} placeholder={placeholder}/>:<TextField.Root value={value} aria-invalid={tooLong} onChange={event=>onChange(event.target.value)} placeholder={placeholder}/>}
+ </label>;
 }
 function TaskInput({value,onChange}:{value:string[];onChange:(value:string[])=>void}){
  const [text,setText]=useState(value.join('、')),focused=useRef(false);

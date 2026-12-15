@@ -1,6 +1,6 @@
 import {Fragment,useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
 import {Button,Select,TextArea} from '@radix-ui/themes';
-import {ArrowLeftIcon,ChevronDownIcon,ChevronUpIcon,InfoCircledIcon,Pencil2Icon,ReaderIcon,ResetIcon,TrashIcon} from '@radix-ui/react-icons';
+import {ArrowLeftIcon,ChevronDownIcon,ChevronUpIcon,ClockIcon,InfoCircledIcon,Pencil2Icon,ReaderIcon,ResetIcon,TimerIcon,TrashIcon} from '@radix-ui/react-icons';
 import {characterDiff,type Candidate,type Dictation,type Mode} from '../model';
 import {ModeBadge,ModeSelector,RecordText} from './ui';
 import {CopyAction} from './CopyAction';
@@ -101,22 +101,81 @@ export function HistoryDetail({record,onBack}:Props) {
  function toggleComparison(){if(compareOpen){setRestoreBlock('');setRestoreSource('');setSourceSelection(null);setTargetSelection(null);}setCompareOpen(!compareOpen);}
  const fullDiff=useMemo(()=>compareOpen?characterDiff(record.source.join('\n\n'),record.current.join('\n\n')):null,[compareOpen,record.source,record.current]);
  const showDiff=(segments:ReturnType<typeof characterDiff>['source'],className:string)=>segments.map((segment,i)=>segment.changed?<mark className={className} key={i}>{segment.text}</mark>:<Fragment key={i}>{segment.text}</Fragment>);
+ const editTrigger=useRef<HTMLButtonElement>(null);
+ const canSaveEdit=editing&&dirty&&!busy&&Boolean(editText.trim());
+ function startEdit(){
+  editBaseline.current=record;
+  setEditText(record.current.join('\n\n'));
+  setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');
+  setEditing(true);
+  requestAnimationFrame(()=>focusInView(editor.current));
+ }
+ function cancelEdit(){
+  setEditing(false);setError('');
+  requestAnimationFrame(()=>focusInView(editTrigger.current));
+ }
+ function submitEdit(){
+  if(!canSaveEdit)return;
+  void perform('edit',saveEdit,'已保存修改，可在更多操作中撤销。')
+   .then(()=>requestAnimationFrame(()=>focusInView(editTrigger.current)))
+   .catch(()=>{});
+ }
+ const duration=record.durationSec>0
+  ? (record.durationSec>=60?`${Math.floor(record.durationSec/60)} 分 `:'')+`${record.durationSec%60} 秒`
+  : '';
  return <section className="history-detail surface" aria-label={record.title} aria-busy={Boolean(busy)}>
-  <Button size="2" variant="ghost" onClick={()=>guarded(onBack)} className="history-back"><ArrowLeftIcon/>返回列表</Button>
-  <header className="history-detail-header"><div className="history-title-block"><p className="history-record-date">{record.date} · {record.time}{record.temporary?' · 临时结果，不保存正文':''}</p><h2 ref={heading} className="history-record-heading" tabIndex={-1}>{record.title}</h2></div><CopyAction record={record} label="复制文本"/></header>
-  <div className="history-reading-layout"><div className="history-current"><p className="eyebrow">当前文本</p>{editing?<div className="history-edit-form"><TextArea ref={editor} aria-label="编辑当前文本" value={editText} onChange={e=>setEditText(e.target.value)} rows={12}/><div className="history-panel-actions"><Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={()=>setEditing(false)}>取消修改</Button><Button disabled={!dirty||Boolean(busy)} onClick={()=>void perform('edit',saveEdit,'已保存修改。').catch(()=>{})}>保存修改</Button></div></div>:<RecordText record={record}/>}</div>
+  <header className="history-detail-header">
+   <Button size="2" variant="ghost" onClick={()=>guarded(onBack)} className="history-back"><ArrowLeftIcon/>返回列表</Button>
+   <div className="history-title-block">
+    <div className="history-record-heading-row">
+     <h2 ref={heading} className="history-record-heading" tabIndex={-1}>
+      {editing?'编辑当前文本':output?'当前文本':'识别稿'}
+     </h2>
+     <ModeBadge mode={record.mode} resolved={record.resolved} name={record.modeName} sourceState={record.sourceState} receipt={output?.writingReceipt}/>
+    </div>
+    <div className="history-record-date">
+     <time><ClockIcon aria-hidden="true"/>{record.date} {record.time}</time>
+     {duration && <span><TimerIcon aria-hidden="true"/>{duration}</span>}
+     {record.temporary && <span>临时结果，不保存正文</span>}
+    </div>
+   </div>
+   {!editing&&<CopyAction record={record} label="复制文本"/>}
+  </header>
+  <div className="history-reading-layout">
+   <div className="history-current">
+    {editing?<div className="history-edit-form">
+     <TextArea ref={editor} aria-label="编辑当前文本" value={editText} onChange={e=>setEditText(e.target.value)}
+      readOnly={Boolean(busy)} rows={12} aria-invalid={!editText.trim()} onKeyDown={event=>{
+       if(event.ctrlKey&&!event.shiftKey&&!event.altKey&&event.key.toLowerCase()==='s'&&!event.nativeEvent.isComposing){
+        event.preventDefault();submitEdit();
+       }
+      }}/>
+     <div className="history-panel-actions">
+      {editText.trim()?<span className="muted">Ctrl + S 保存</span>:<span role="alert" className="inline-error">结果不能为空。</span>}
+      <Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={cancelEdit}>取消修改</Button>
+      <Button aria-keyshortcuts="Control+s" disabled={!canSaveEdit} loading={busy==='edit'} onClick={submitEdit}>保存修改</Button>
+     </div>
+    </div>:<RecordText record={record}/>}
+   </div>
   </div>
   {reviewableRecovery&&!candidate&&<section className="history-mode-panel" aria-label="核对整理候选"><h3 className="section-title">已有整理候选可核对</h3><p>对照完整识别稿，核对或编辑候选后保存为本地结果。</p><Button ref={recoveryTrigger} disabled={!desktop.available||Boolean(busy)||editing||correcting} loading={busy==='recoveryCandidate'} onClick={()=>void reviewRecovery()}>核对整理候选</Button></section>}
-  <div className="history-quick-actions"><Button ref={correctionTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} aria-expanded={correcting} aria-controls={correctionId} onClick={()=>{setCorrecting(true);setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');}}>纠正词条</Button></div>
+  <div className="history-quick-actions">
+   <Button ref={editTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} onClick={startEdit}><Pencil2Icon/>手动修改</Button>
+   <Button ref={correctionTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} aria-expanded={correcting} aria-controls={correctionId} onClick={()=>{setCorrecting(true);setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');}}><ReaderIcon/>纠正词条</Button>
+    <Button ref={modeTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!source?.complete} aria-expanded={modeOpen} aria-controls={panelId} onClick={()=>{setDraftMode(isPersonalMode(record.mode)&&!findMode(record.mode)?'自动':record.mode);setDeleteOpen(false);setModeOpen(!modeOpen);}}>换种整理{modeOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
+  </div>
   <details className="history-more"><summary>更多操作与本次参考</summary>
    <aside className="history-tools" aria-label="本条记录操作"><div className="history-tool-group"><h3 className="history-tool-label">成稿场合</h3><ModeBadge mode={record.mode} resolved={record.resolved} name={record.modeName} sourceState={record.sourceState} receipt={output?.writingReceipt}/>{output?.writingReceipt&&!output.rewriteFallback&&record.sourceState!=='source'&&<WritingReference receipt={output.writingReceipt}/>} {record.modeInstructions&&<details className="history-mode-snapshot"><summary>{record.sourceState==='model'?'本次使用的规则':'本次配置的规则'} · v{record.modeVersion}</summary><p>{record.modeInstructions}</p></details>}
-    <Button ref={modeTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!source?.complete} aria-expanded={modeOpen} aria-controls={panelId} onClick={()=>{setDraftMode(isPersonalMode(record.mode)&&!findMode(record.mode)?'自动':record.mode);setDeleteOpen(false);setModeOpen(!modeOpen);}}>换种整理{modeOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
-   </div><div className="history-tool-group history-version-tools"><h3 className="history-tool-label">本地版本</h3><span className="history-version-summary">{record.change||'初始版本'}</span><Button size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} onClick={()=>{editBaseline.current=record;setEditText(record.current.join('\n\n'));setEditing(true);requestAnimationFrame(()=>focusInView(editor.current));}}><Pencil2Icon/>手动修改</Button><Button size="2" variant="ghost" disabled={!record.undoAvailable||Boolean(busy)||Boolean(candidate)||editing||correcting} onClick={()=>void perform('undo',()=>actions.undo(record),'已撤销上次本地修改。').catch(()=>{})}><ResetIcon/>撤销上次修改</Button>
+   </div>
+   <div className="history-tool-group history-version-tools">
+    <h3 className="history-tool-label">本地版本</h3>
+    <span className="history-version-summary">{record.change||'初始版本'}</span>
+    <Button size="2" variant="ghost" disabled={!record.undoAvailable||Boolean(busy)||Boolean(candidate)||editing||correcting} onClick={()=>void perform('undo',()=>actions.undo(record),'已撤销上次本地修改。').catch(()=>{})}><ResetIcon/>撤销上次修改</Button>
     {!record.temporary&&<Button ref={deleteTrigger} size="2" variant="ghost" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting} aria-expanded={deleteOpen} aria-controls={deleteId} onClick={()=>{setModeOpen(false);setDeleteOpen(!deleteOpen);}}><TrashIcon/>删除记录</Button>}
    </div></aside>
-  {output?.writingReceipt&&(output.writingReceipt.personalization||output.writingReceipt.referenceCleared)&&<PersonalizationReference reference={output.writingReceipt.personalization} cleared={output.writingReceipt.referenceCleared}/>}
   {output?.confirmedContext&&<ConfirmationSummary context={output.confirmedContext}/>}
   </details>
+  {output?.writingReceipt&&(output.writingReceipt.personalization||output.writingReceipt.referenceCleared)&&<PersonalizationReference reference={output.writingReceipt.personalization} cleared={output.writingReceipt.referenceCleared}/>}
   {correcting&&<div id={correctionId}><TermCorrectionPanel record={record} onClose={closeCorrection} onSaved={message=>{closeCorrection();setNotice(message);}}/></div>}
   <p className="history-local-status" role="status" aria-live="polite">{busy==='candidate'?'正在生成候选…':busy==='recoveryCandidate'?'正在读取已有候选…':busy?'正在保存…':notice}</p>{error&&<p className="inline-error" role="alert">{error}</p>}
   {deleteOpen&&<section id={deleteId} className="history-mode-panel history-delete-panel" aria-labelledby={`${deleteId}-title`}><h3 id={`${deleteId}-title`} ref={deleteHeading} tabIndex={-1} className="section-title">删除这条口述？</h3><p className="history-secondary">将删除这条记录的正文与版本，今日使用量不会扣除。</p><div className="history-panel-actions"><Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={closeDelete}>保留</Button><Button color="red" disabled={Boolean(busy)} onClick={()=>void perform('delete',async()=>{await actions.remove(record.id);onBack();},'').catch(()=>{})}>删除记录</Button></div></section>}
@@ -135,8 +194,14 @@ export function HistoryDetail({record,onBack}:Props) {
   </section>}
   {!output&&source?.complete&&<div className="history-mode-panel"><p>整理未完成，完整识别稿仍可使用。</p><Button disabled={Boolean(busy)||Boolean(candidate)} onClick={()=>void perform('source',async()=>{const saved=await desktop.command<HistoryReceipt>('result.useSource',{resultId:record.id,sessionId:record.id,expectedGeneration:record.detail?.session.generation,sourceRevisionId:source.id});desktop.acceptDetail(saved);await desktop.refresh();},'已采用识别稿，请核对后复制。').catch(()=>{})}>使用识别稿</Button></div>}
   <Button size="2" variant="soft" color="gray" className="history-compare-toggle" aria-expanded={compareOpen} aria-controls={compareId} onClick={toggleComparison}><ReaderIcon/><strong>{compareOpen?'收起识别稿对照':'对照识别稿'}</strong><small>按需核对与恢复</small>{compareOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
-  {fullDiff&&<section id={compareId} className="history-comparison"><h3 className="section-title">识别稿与当前文本</h3><p className="history-secondary">识别稿也可能听错。颜色仅表示字符差异，不判断意思是否正确；恢复只改本地结果。{fullDiff.granularity==='whole'&&'文本较长或改动较多，已整体标色，不表示每个字都被改动。'}</p><div className="history-sentence-texts history-full-comparison"><div className="history-sentence-line"><span>识别稿</span><p>{showDiff(fullDiff.source,'history-source-diff')}</p></div><div className="history-sentence-line"><span>当前文本</span><p>{showDiff(fullDiff.current,'history-current-diff')}</p></div></div>
-   {output&&source&&<div className="history-restore-form"><h3 className="section-title">恢复选定内容</h3><p className="history-secondary">选择识别来源后，在当前文本中点击插入位置，或划选要替换的文字；确认预览后仅修改该位置。</p>
+  {fullDiff&&<section id={compareId} className="history-comparison">
+   <h3 className="section-title">识别稿与当前文本</h3>
+   <p className="history-secondary">高亮处是文字差异，请根据原意核对。{fullDiff.granularity==='whole'&&'文本较长或改动较多，已整体标色，不表示每个字都被改动。'}</p>
+   <div className="history-sentence-texts history-full-comparison">
+    <div className="history-sentence-line"><span><i className="history-source-swatch"/>识别稿</span><p>{showDiff(fullDiff.source,'history-source-diff')}</p></div>
+    <div className="history-sentence-line"><span><i className="history-current-swatch"/>当前文本</span><p>{showDiff(fullDiff.current,'history-current-diff')}</p></div>
+   </div>
+   {output&&source&&<div className="history-restore-form"><h3 className="section-title">恢复选定内容</h3><p className="history-secondary">选取识别稿中的文字，再在当前文本里点击插入位置或划选替换范围。确认后只修改本地结果。</p>
     <div className="history-sentence-texts"><div><label htmlFor="restore-source">识别来源</label><Select.Root value={restoreSource} onValueChange={chooseSource} disabled={Boolean(busy)||Boolean(candidate)||editing||correcting}><Select.Trigger id="restore-source" placeholder="选择识别段" aria-label="选择识别来源"/><Select.Content>{source.items.map((i,n)=><Select.Item key={i.id} value={i.id}>第 {n+1} 段 · {i.text.slice(0,32)}</Select.Item>)}</Select.Content></Select.Root>{item&&<><TextArea key={`${source.id}:${item.id}`} aria-label="选择识别稿中的恢复范围" value={item.text} readOnly disabled={Boolean(busy)||Boolean(candidate)||editing||correcting} rows={5} onSelect={e=>selectSource(e.currentTarget)} onPointerUp={e=>selectSource(e.currentTarget)} onKeyUp={e=>selectSource(e.currentTarget)}/><p className="history-secondary" role="status">{sourceSelection&&sourceSelection.range.end>sourceSelection.range.start?`已选来源 ${sourceSelection.range.end-sourceSelection.range.start} 字，可划选更小范围。`:'请在识别稿中划选要恢复的文字。'}</p></>}</div>
      <div><label htmlFor="restore-target">当前结果位置</label><Select.Root value={restoreBlock} onValueChange={chooseBlock} disabled={Boolean(busy)||Boolean(candidate)||editing||correcting}><Select.Trigger id="restore-target" placeholder="选择结果段" aria-label="选择恢复目标"/><Select.Content>{output.blocks.map((b,n)=><Select.Item key={b.id} value={b.id}>第 {n+1} 段 · {b.text.slice(0,32)}</Select.Item>)}</Select.Content></Select.Root>{block&&<><TextArea key={`${output.id}:${block.id}`} aria-label="选择当前文本中的插入或替换位置" value={block.text} readOnly disabled={Boolean(busy)||Boolean(candidate)||editing||correcting} rows={5} onSelect={e=>selectTarget(e.currentTarget)} onPointerUp={e=>selectTarget(e.currentTarget)} onKeyUp={e=>selectTarget(e.currentTarget)}/><p className="history-secondary" role="status">{targetSelection?targetSelection.range.start===targetSelection.range.end?'将在当前光标处插入，不替换其他文字。':`已选目标 ${targetSelection.range.end-targetSelection.range.start} 字，将仅替换这部分。`:'请在此文本中点击插入位置，或划选要替换的文字。'}</p></>}</div></div>
     {restorePreview&&<div className="history-restore-preview"><strong>{restorePreview.kind==='insert'?'插入后的目标段预览':'替换后的目标段预览'}</strong><p>{restorePreview.text}</p><Button disabled={Boolean(busy)||editing||correcting||restorePreview.text===block?.text} onClick={()=>{const patch=restorePreview.patch;void perform('restore',async()=>{await actions.restore(record,patch);setRestoreBlock('');setRestoreSource('');setSourceSelection(null);setTargetSelection(null);},'已恢复所选内容，其他文字保持不变，可撤销。').catch(()=>{});}}>{restorePreview.kind==='insert'?'确认插入这部分':'确认替换这部分'}</Button></div>}

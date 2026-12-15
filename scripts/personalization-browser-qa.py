@@ -36,7 +36,7 @@ def fixture(empty=False):
 
 EXTENSION = r"""
    if(name==='usage.today')return copy(fixture.snapshot.usage);
-   if(name==='usage.total'){const {date,...totals}=fixture.snapshot.usage;return copy(totals);}
+   if(name==='usage.total'){const {date,...totals}=fixture.snapshot.usage;return copy(fixture.totalUsage||totals);}
    if(name==='personalization.get')return {...copy(fixture.config),capability:{supported:true,protocol:'personalization-v1',modelQuality:'notEvaluated'}};
    if(name==='personalization.save'){
     if(Object.keys(payload).sort().join(',')!=='config,expectedVersion,requestId')throw new Error('Unexpected save payload');

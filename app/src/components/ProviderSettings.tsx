@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Select } from '@radix-ui/themes';
-import { CheckIcon, LockClosedIcon } from '@radix-ui/react-icons';
+import { ArrowDownIcon, CheckCircledIcon, CheckIcon, ExclamationTriangleIcon, LockClosedIcon } from '@radix-ui/react-icons';
 import { useDesktop } from '../services/DesktopProvider';
 import { errorMessage } from '../services/bridge';
 import type { ProviderConfig, ProviderDefinition, ProviderStatus } from '../services/contracts';
@@ -45,6 +45,14 @@ function accountScope(config: ProviderDraft, stage: Stage): string {
 
 function statusLabel(value: boolean | undefined) { return value === true ? '已保存' : value === false ? '未保存' : '尚未确认'; }
 
+function ConfigurationStatus({ saved, children }: { saved?: boolean; children: React.ReactNode }) {
+  return <span data-saved={saved}>
+    {saved === true && <CheckCircledIcon aria-hidden="true" />}
+    {saved === false && <ExclamationTriangleIcon aria-hidden="true" />}
+    {children}
+  </span>;
+}
+
 export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:boolean;onDraftStateChange?:(state:{dirty:boolean;pending:boolean})=>void} = {}) {
   const { available, provider, command, refresh } = useDesktop();
   const [draft, setDraft] = useState(() => draftFrom(provider.config));
@@ -58,6 +66,7 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
   const pendingRef = useRef(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [feedbackTarget, setFeedbackTarget] = useState<'config' | Stage>('config');
   const disabled = !available || pending !== null;
   const saved = draftFrom(provider.config);
   const savedAsrScope = accountScope(saved, 'asr');
@@ -82,11 +91,12 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
   function reloadConfig() {
     setDraft(draftFrom(provider.config)); setDraftVersion(provider.config.version);
     dirtyRef.current = false; setDirty(false); setSecrets(EMPTY_SECRETS);
-    setError(''); setNotice('已载入当前保存的配置。');
+    setFeedbackTarget('config'); setError(''); setNotice('已载入当前保存的配置。');
   }
   async function perform(kind: Pending, action: () => Promise<void>, message: string) {
     if (!available || pendingRef.current) return;
     pendingRef.current = true; setPending(kind); setNotice(''); setError('');
+    setFeedbackTarget(kind === 'config' ? 'config' : kind.endsWith(':asr') ? 'asr' : 'rewrite');
     try { await action(); await refresh(); setNotice(message); }
     catch (cause) {
       // Credential failures stay generic so neither a request nor a secret reaches the UI.
@@ -103,6 +113,7 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
   const selectedAsr = asrModels.find(model => model.id === draft.asrModel);
   const selectedRewrite = rewriteModels.find(model => model.id === draft.rewriteModel);
   const custom = draft.rewriteProvider === 'custom';
+  const invalidEndpoint = custom && !!draft.rewriteEndpoint?.trim() && !validEndpoint(draft.rewriteEndpoint);
   const needsAliyun = draft.provider === 'aliyun' || draft.rewriteProvider === 'aliyun';
   const regionValid = !needsAliyun || draft.region === 'beijing' || draft.region === 'singapore';
   const rewriteValid = custom ? !!draft.rewriteModel.trim() && draft.rewriteModel.trim().length <= 100 && validEndpoint(draft.rewriteEndpoint)
@@ -154,16 +165,32 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
     }, '已删除当前账号范围保存的 API Key。再次使用前需要重新配置。');
   }
 
-  return <SettingsSection title="云端服务（BYOK）" icon={<LockClosedIcon />}>
-    {!compact && <p className="settings-provider-intro">语音识别与文字整理可以使用不同供应商。音频发送给识别服务；识别文字与场合规则发送给整理服务。Key 仅保存在系统凭据保管库。</p>}
+  function focusKey() {
+    const target = keyGroups.find(group => !group.configured)?.stage ?? 'asr';
+    const input = document.getElementById(target === 'asr' ? 'provider-api-key' : 'provider-rewrite-api-key');
+    input?.scrollIntoView({ block: 'center' });
+    input?.focus({ preventScroll: true });
+  }
+  const feedback = <div className="settings-provider-feedback">
+    {error && <p className="settings-error" role="alert">{error}</p>}
+    <p className="settings-provider-notice" role="status" aria-live="polite">{notice && <><CheckIcon aria-hidden="true"/>{notice}</>}</p>
+  </div>;
+
+  return <SettingsSection id={compact ? undefined : 'settings-provider'} title="云端服务（BYOK）" icon={<LockClosedIcon />}>
+    {!compact && <p className="settings-provider-intro">语音识别和文字整理可使用不同供应商。识别服务接收音频，整理服务接收识别文字和场合规则。Key 仅保存在系统凭据保管库。</p>}
     <div className="settings-provider-status" aria-live="polite">
-      <span>配置：{configSaved ? '已保存' : '未完成'}</span>
-      <span>识别 Key：{available ? statusLabel(asrKey) : '仅桌面可查询'}</span>
-      <span>整理 Key：{available ? statusLabel(rewriteKey) : '仅桌面可查询'}</span>
-      {!compact && <span>已保存的整理模型：{savedRewrite?.label ?? saved.rewriteModel}</span>}
+      <ConfigurationStatus saved={available ? configSaved : undefined}>配置：{!available ? '仅桌面可查询' : configSaved ? '已保存' : '未完成'}</ConfigurationStatus>
+      <ConfigurationStatus saved={available ? asrKey : undefined}>识别 Key：{available ? statusLabel(asrKey) : '仅桌面可查询'}</ConfigurationStatus>
+      <ConfigurationStatus saved={available ? rewriteKey : undefined}>整理 Key：{available ? statusLabel(rewriteKey) : '仅桌面可查询'}</ConfigurationStatus>
       <span>服务连接：尚未验证</span>
+      {available && !compact && <span className="settings-provider-model">已保存的整理模型：{savedRewrite?.label ?? saved.rewriteModel}</span>}
     </div>
-    <p className="settings-control-hint">{compact ? '选择服务并保存配置，再填写各自的 Key。连接将在口述时验证。' : '保存配置与 Key 后，用一次口述验证连接、账号权限和模型可用性。配置更改用于下一次口述。'}</p>
+    <div className="settings-provider-next">
+      <p className="settings-control-hint">{compact || !configSaved || dirty ? '选择服务并保存配置，再填写各自的 Key。连接将在口述时验证。' : '保存配置与 Key 后，用一次口述验证连接、账号权限和模型可用性。配置更改用于下一次口述。'}</p>
+      {!compact && !keyDisabled && <Button type="button" size="1" variant="soft" color="gray" onClick={focusKey}>
+        {asrKey && rewriteKey ? '管理 API Key' : '填写 API Key'}<ArrowDownIcon aria-hidden="true" />
+      </Button>}
+    </div>
     {compact && <Button type="button" variant="ghost" size="1" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>{advanced ? '收起高级配置' : '模型与业务空间 · 高级配置'}</Button>}
     {provider.message && <p className="settings-inline-note">{provider.message}</p>}
 
@@ -208,8 +235,12 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
         </Select.Root>
       </SettingRow>
       {custom && <SettingRow title="服务地址（Base URL）" description="填写兼容 Chat Completions 的服务地址，例如 https://api.example.com/v1。本机服务可用 HTTP；请勿在地址中填写 Key。" htmlFor="provider-rewrite-endpoint">
-        <input id="provider-rewrite-endpoint" className="settings-text-input" type="url" value={draft.rewriteEndpoint ?? ''} disabled={disabled}
-          onChange={event => edit({rewriteEndpoint:event.target.value})} aria-describedby="provider-rewrite-endpoint-description" placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false} maxLength={2048}/>
+        <div className="settings-delivery-control">
+          <input id="provider-rewrite-endpoint" className="settings-text-input" type="url" value={draft.rewriteEndpoint ?? ''} disabled={disabled}
+            aria-invalid={invalidEndpoint} aria-describedby={invalidEndpoint ? 'provider-rewrite-endpoint-description provider-endpoint-error' : 'provider-rewrite-endpoint-description'}
+            onChange={event => edit({rewriteEndpoint:event.target.value})} placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false} maxLength={2048}/>
+          {invalidEndpoint && <p className="settings-error" id="provider-endpoint-error">请输入 HTTPS 地址或本机 HTTP 地址，移除账号、密码、查询参数和片段。</p>}
+        </div>
       </SettingRow>}
       {(!compact || advanced || custom) && <SettingRow title="整理模型" description={custom ? '填写该服务提供的准确模型 ID。接口兼容性会在实际口述时验证。' : '选择该供应商已接入的模型。'} htmlFor="provider-rewrite-model">
         <div className="settings-delivery-control">
@@ -246,6 +277,7 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
         {dirty && <Button type="button" variant="ghost" color="gray" disabled={disabled} onClick={reloadConfig}>重新载入</Button>}
         <Button type="submit" size="2" disabled={disabled || !dirty || !regionValid || !modelsCompatible || staleDraft}>{pending === 'config' ? '正在保存…' : '保存服务配置'}</Button>
       </div>
+      {feedbackTarget === 'config' && feedback}
     </form>
 
     {keyGroups.map(group => {
@@ -264,13 +296,10 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
               <Button type="submit" size="2" disabled={keyDisabled || !secret.trim()}>{pending === `key:${group.stage}` ? '正在保存…' : '保存 API Key'}</Button>
               <Button type="button" size="2" variant="ghost" color="gray" disabled={keyDisabled || group.configured === false} onClick={() => void deleteKey(group.stage,group.id)}>{pending === `delete:${group.stage}` ? '正在删除…' : '删除已保存的 Key'}</Button>
             </div>
+            {feedbackTarget === group.stage && feedback}
           </div>
         </SettingRow>
       </form>;
     })}
-    <div className="settings-provider-feedback">
-      {error && <p className="settings-error" role="alert">{error}</p>}
-      <p className="settings-provider-notice" role="status" aria-live="polite">{notice && <><CheckIcon/>{notice}</>}</p>
-    </div>
   </SettingsSection>;
 }

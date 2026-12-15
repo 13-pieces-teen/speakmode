@@ -1,8 +1,8 @@
 /* Quiet native scrollbars for the main desktop UI; keep OS controls in high contrast. */
 .desktop-frame {
-  --sm-scrollbar-thumb: #bac6d5;
-  --sm-scrollbar-hover: #8e9fb5;
-  --sm-scrollbar-active: #657e9c;
+  --sm-scrollbar-thumb: #d7d7d7;
+  --sm-scrollbar-hover: #b5b5b5;
+  --sm-scrollbar-active: #959595;
 }
 
 @media (forced-colors: none) {

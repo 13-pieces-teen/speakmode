@@ -12,6 +12,7 @@ import './dictionary.css';
 
 type Editor = {kind: 'single' | 'bulk'; id?: string; text: string; initialText: string; version: number; conflict: boolean};
 type DeleteIntent = {entry: DictionaryEntry; version: number; conflict: boolean};
+const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
 export function DictionaryPage() {
   const {available, dictionary, command, acceptDictionary} = useDesktop();
@@ -37,8 +38,9 @@ export function DictionaryPage() {
   snapshotRef.current = dictionary;
   const dirty = Boolean(editor && editor.text !== editor.initialText);
   const entries = dictionary?.entries ?? [];
-  const usedBytes = dictionaryContextBytes(entries.map(entry => entry.term));
-  const filtered = useMemo(() => entries.filter(entry => dictionarySearchKey(entry.term).includes(dictionarySearchKey(query.trim()))), [entries, query]);
+  const usedBytes = useMemo(() => dictionaryContextBytes(entries.map(entry => entry.term)), [entries]);
+  const search = dictionarySearchKey(query.trim());
+  const filtered = useMemo(() => search ? entries.filter(entry => dictionarySearchKey(entry.term).includes(search)) : entries, [entries, search]);
   const batch = parseDictionaryLines(editor?.text ?? '');
   const validation = editor?.kind === 'bulk' ? batch.error : dictionaryTermError(editor?.text ?? '');
   const draftCapacity = editor && !validation ? dictionaryDraftCapacity(entries, editor.kind === 'bulk' ? {kind: 'bulk', terms: batch.terms} : {kind: 'single', id: editor.id, text: editor.text}) : null;
@@ -67,6 +69,19 @@ export function DictionaryPage() {
   useEffect(() => {
     if (editor) requestAnimationFrame(() => {if (mounted.current) focusInView(editor.kind === 'bulk' ? bulkInput.current : input.current);});
   }, [editor?.kind, editor?.id]);
+  useEffect(() => {
+    if (editor || deleteIntent || !searchInput.current) return;
+    function find(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+          !event.ctrlKey || event.key.toLowerCase() !== 'f' ||
+          document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      event.preventDefault();
+      focusInView(searchInput.current);
+      searchInput.current?.select();
+    }
+    window.addEventListener('keydown', find);
+    return () => window.removeEventListener('keydown', find);
+  }, [editor, deleteIntent]);
 
   const save = useCallback(async () => {
     if (!available || actionPending.current || !editor) return;
@@ -87,7 +102,11 @@ export function DictionaryPage() {
       acceptDictionary(next); setEditor(null); setTriedSave(false);
       const added = Math.max(0, next.entries.length - beforeCount);
       setNotice(editor.kind === 'bulk' ? `已添加 ${added} 个词条，跳过 ${parsed.terms.length - added} 个重复词条。下次录音生效。` : next.version === editor.version ? editor.id ? '词条未改变，无需更新。' : '词条已存在，未重复添加。' : editor.id ? '词条已更新，下次录音生效。' : '词条已添加，下次录音生效。');
-      requestAnimationFrame(() => {if (mounted.current) focusInView(editorOrigin.current?.isConnected ? editorOrigin.current : heading.current);});
+      requestAnimationFrame(() => {
+        // A new keyboard action may already have moved focus since the dialog closed.
+        if (!mounted.current || document.activeElement !== document.body) return;
+        focusInView(editorOrigin.current?.isConnected ? editorOrigin.current : searchInput.current ?? heading.current);
+      });
     } catch (error) {
       if (dictionaryConflict(error)) {
         const refreshed = await read();
@@ -112,7 +131,7 @@ export function DictionaryPage() {
       focusInView(target?.isConnected ? target : listHeading.current);
     });
   }
-  function openEditor(kind: Editor['kind'], entry?: DictionaryEntry, trigger?: HTMLButtonElement) {
+  function openEditor(kind: Editor['kind'], entry?: DictionaryEntry, trigger?: HTMLButtonElement, prefill = '') {
     if (!dictionary || busy) return;
     navigation.request(() => {
       const current = snapshotRef.current;
@@ -120,7 +139,8 @@ export function DictionaryPage() {
       const currentEntry = entry ? current.entries.find(item => item.id === entry.id) : undefined;
       if (entry && !currentEntry) {setNotice('此词条已不在当前词库中。'); return;}
       if (!editor) editorOrigin.current = trigger ?? (entry ? editButtons.current.get(entry.id) : addButton.current) ?? null;
-      setEditor({kind, id: currentEntry?.id, text: currentEntry?.term ?? '', initialText: currentEntry?.term ?? '', version: current.version, conflict: false});
+      const initialText = currentEntry?.term ?? prefill;
+      setEditor({kind, id: currentEntry?.id, text: initialText, initialText, version: current.version, conflict: false});
       setDeleteIntent(null); setActionError(''); setNotice(''); setTriedSave(false);
     });
   }
@@ -190,7 +210,7 @@ export function DictionaryPage() {
 
   return <div className="dictionary-page">
     <header className="dictionary-heading">
-      <div className="page-heading"><h1 ref={heading} tabIndex={-1}>个人词典</h1><p>记住常用词，让表达更准确。</p></div>
+      <div className="page-heading"><h1 ref={heading} tabIndex={-1}>个人词典</h1><p>添加常用人名、产品名或术语，帮助识别准确拼写。</p></div>
       <div className="dictionary-heading-actions">
         <Button className="dictionary-import" variant="soft" color="gray" loading={importingTypeless} aria-label={importingTypeless ? '正在导入 Typeless 词汇' : '导入 Typeless'} aria-busy={importingTypeless} title="读取本机缓存的 Typeless 词汇；如刚修改过词典，请先在 Typeless 中打开词典页。" disabled={!available || !dictionary || busy || Boolean(editor || deleteIntent)} onClick={() => void importTypeless()}><DownloadIcon/>{importingTypeless ? '正在导入…' : '导入 Typeless'}</Button>
         <Button ref={addButton} className="dictionary-add sm-tactile" disabled={!available || !dictionary || busy} onClick={event => openEditor('single', undefined, event?.currentTarget)}><PlusIcon/>新词</Button>
@@ -201,50 +221,88 @@ export function DictionaryPage() {
     {!editor && !deleteIntent && readFailure}
     {!editor && !deleteIntent && actionError && <p className="dictionary-error" role="alert">{actionError}</p>}
 
-    <section className="dictionary-library" aria-labelledby="dictionary-list-title" aria-busy={loading || busy}>
-      <div className="dictionary-list-toolbar">
-        <h2 ref={listHeading} tabIndex={-1} id="dictionary-list-title">{query ? '搜索结果' : '全部词条'}<span>{dictionary ? query ? filtered.length : entries.length : '—'}</span></h2>
-        <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" value={query} placeholder="搜索词条" onChange={event => setQuery(event.target.value)}>
-          <TextField.Slot><MagnifyingGlassIcon/></TextField.Slot>
-          {query && <TextField.Slot side="right"><IconButton size="1" variant="ghost" color="gray" aria-label="清除搜索" onClick={() => {setQuery(''); focusAfterRender(() => searchInput.current);}}><Cross2Icon/></IconButton></TextField.Slot>}
-        </TextField.Root>
-      </div>
-      {loading && !dictionary ? <div className="dictionary-empty" role="status"><p>正在读取词库…</p></div>
-        : !dictionary ? <div className="dictionary-empty" role="status"><ReaderIcon/><h3>{available ? '暂时无法显示词库' : '词汇会保存在桌面应用中'}</h3><p>{available ? '重新读取后，你的词条会出现在这里。' : '打开 SpeakMode，即可查看和添加常用词。'}</p></div>
-        : filtered.length === 0 ? <div className="dictionary-empty" role="status">{query ? <span className="dictionary-empty-icon"><MagnifyingGlassIcon/></span> : <EmptyStateNote variant="dictionary"/>}<h3>{query ? '没有找到这个词条' : '从一个常用词开始'}</h3><p>{query ? '换个关键词试试，或清除搜索。' : '人名、产品名、专业术语，都可以放在这里。'}</p>{query ? <Button variant="soft" color="gray" onClick={() => {setQuery(''); focusAfterRender(() => searchInput.current);}}>清除搜索</Button> : <Button className="sm-tactile" variant="soft" disabled={!available || busy} onClick={event => openEditor('single', undefined, event?.currentTarget)}><PlusIcon/>添加第一个词条</Button>}</div>
-        : <ul className="dictionary-list">{filtered.map(entry => <li key={entry.id} className="dictionary-row">
-          <button className="dictionary-word" ref={element => {if (element) editButtons.current.set(entry.id, element); else editButtons.current.delete(entry.id);}} disabled={!available || busy} aria-label={'编辑词条 ' + entry.term} title={entry.term} onClick={event => openEditor('single', entry, event?.currentTarget)}>
-            <span className="dictionary-word-mark" aria-hidden="true"><ReaderIcon/></span><span className="dictionary-word-text">{entry.term}</span>
-          </button>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger><IconButton className="dictionary-word-menu" ref={element => {if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id);}} variant="ghost" color="gray" disabled={!available || busy} aria-label={'词条操作 ' + entry.term}><DotsHorizontalIcon/></IconButton></DropdownMenu.Trigger>
-            <DropdownMenu.Content align="end" size="2">
-              <DropdownMenu.Item onSelect={() => openEditor('single', entry, deleteButtons.current.get(entry.id))}><Pencil2Icon/>编辑词条</DropdownMenu.Item>
-              <DropdownMenu.Separator/>
-              <DropdownMenu.Item color="red" onSelect={() => {if (!dictionary || busy) return; setDeleteIntent({entry, version: dictionary.version, conflict: false}); setActionError('');}}><TrashIcon/>删除词条</DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-        </li>)}</ul>}
-      {dictionary && <footer className="dictionary-library-footer">
-        <p>{capacityNotice ? '词库接近上限，可以整理不常用的词条。' : '修改会在下一次录音时生效。'}</p>
-        <details className="dictionary-library-details"><summary>词库说明</summary><div className="dictionary-library-notes">
-          <p>词条作为提示提交给当前语音识别服务，不会强制替换结果，也不会自动从历史中添加。</p>
-          <p>从 Typeless 导入会读取本机最近缓存的词汇，原词库保持不变。如刚修改过 Typeless 词典，请先打开它的词典页更新，再回来导入。</p>
-          <div className="dictionary-capacity"><div className="dictionary-capacity-label"><span>已用 {usedBytes} / {dictionaryLimits.contextBytes} 字节</span><span>剩余 {Math.max(0, dictionaryLimits.contextBytes - usedBytes)} 字节</span></div><meter aria-label="词库容量" min={0} max={dictionaryLimits.contextBytes} value={usedBytes}/></div>
-          <p>{entries.length} / {dictionaryLimits.entries} 个词条，每条最多 80 字符。容量包含词汇和必要的提示格式；修改不会影响正在进行的录音。</p>
-        </div></details>
-      </footer>}
-    </section>
+    <div className="dictionary-workspace">
+      <section className="dictionary-library" aria-labelledby="dictionary-list-title" aria-busy={loading || busy}>
+        <div className="dictionary-list-toolbar">
+          <h2 ref={listHeading} tabIndex={-1} id="dictionary-list-title" aria-live="polite" aria-atomic="true">{search ? '搜索结果' : '全部词条'}<span>{dictionary ? filtered.length : '—'}</span></h2>
+          <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" aria-keyshortcuts="Control+F" value={query} placeholder="搜索词条" onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape' && query) {event.preventDefault(); setQuery('');}
+              if (event.key === 'ArrowDown' && filtered.length) {event.preventDefault(); focusInView(editButtons.current.get(filtered[0].id) ?? null);}
+            }}>
+            <TextField.Slot><MagnifyingGlassIcon/></TextField.Slot>
+            {!query && <TextField.Slot side="right"><kbd aria-hidden="true">Ctrl + F</kbd></TextField.Slot>}
+            {query && <TextField.Slot side="right"><IconButton size="1" variant="ghost" color="gray" aria-label="清除搜索" onClick={() => {setQuery(''); focusAfterRender(() => searchInput.current);}}><Cross2Icon/></IconButton></TextField.Slot>}
+          </TextField.Root>
+        </div>
+        <div className="dictionary-results sm-dotted">
+          {loading && !dictionary ? <div className="dictionary-empty" role="status"><p>正在读取词库…</p></div>
+            : !dictionary ? <div className="dictionary-empty" role="status"><ReaderIcon/><h3>{available ? '暂时无法显示词库' : '词汇会保存在桌面应用中'}</h3><p>{available ? '重新读取后，你的词条会出现在这里。' : '打开 SpeakMode，即可查看和添加常用词。'}</p></div>
+            : filtered.length === 0 ? <div className="dictionary-empty" role="status">
+              {search ? <span className="dictionary-empty-icon"><MagnifyingGlassIcon/></span> : <EmptyStateNote variant="dictionary"/>}
+              <h3>{search ? '没有找到这个词条' : '从一个常用词开始'}</h3>
+              <p>{search ? dictionaryTermError(query) ? '换个关键词试试，或清除搜索。' : '可以将“' + query.trim() + '”添加到词典。' : '人名、产品名、专业术语，都可以放在这里。'}</p>
+              <div className="dictionary-actions">
+                {search && <Button variant="soft" color="gray" onClick={() => {setQuery(''); focusAfterRender(() => searchInput.current);}}>清除搜索</Button>}
+                {(!search || !dictionaryTermError(query)) && <Button className="sm-tactile" variant="soft" disabled={!available || busy} onClick={event => openEditor('single', undefined, event?.currentTarget, query.trim())}><PlusIcon/>{search ? '添加这个词' : '添加第一个词条'}</Button>}
+              </div>
+            </div>
+            : <ul className="dictionary-list">{filtered.map(entry => <li key={entry.id} className="dictionary-row">
+              <button className="dictionary-word" ref={element => {if (element) editButtons.current.set(entry.id, element); else editButtons.current.delete(entry.id);}} disabled={!available || busy} aria-label={'编辑词条 ' + entry.term} title={entry.term} onClick={event => openEditor('single', entry, event?.currentTarget)}>
+                <span className="dictionary-word-mark" aria-hidden="true"><span>{graphemes.segment(entry.term).containing(0)?.segment}</span><Pencil2Icon/></span><span className="dictionary-word-text">{entry.term}</span>
+              </button>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger><IconButton className="dictionary-word-menu" ref={element => {if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id);}} variant="ghost" color="gray" disabled={!available || busy} aria-label={'词条操作 ' + entry.term}><DotsHorizontalIcon/></IconButton></DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end" size="2">
+                  <DropdownMenu.Item onSelect={() => openEditor('single', entry, deleteButtons.current.get(entry.id))}><Pencil2Icon/>编辑词条</DropdownMenu.Item>
+                  <DropdownMenu.Separator/>
+                  <DropdownMenu.Item color="red" onSelect={() => {if (!dictionary || busy) return; setDeleteIntent({entry, version: dictionary.version, conflict: false}); setActionError('');}}><TrashIcon/>删除词条</DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            </li>)}</ul>}
+        </div>
+      </section>
+      {dictionary && <aside className="dictionary-library-footer" aria-label="词库管理">
+        <div className="dictionary-budget" data-warning={Boolean(capacityNotice)}>
+          <h2>词库用量</h2>
+          <div className="dictionary-capacity">
+            <div className="dictionary-capacity-label"><span>词条</span><span><strong>{entries.length}</strong> / {dictionaryLimits.entries}</span></div>
+            <meter aria-label="词条数量" min={0} max={dictionaryLimits.entries} value={entries.length}/>
+          </div>
+          <div className="dictionary-capacity">
+            <div className="dictionary-capacity-label"><span>字节</span><span><strong>{usedBytes}</strong> / {dictionaryLimits.contextBytes}</span></div>
+            <meter aria-label="词库容量" min={0} max={dictionaryLimits.contextBytes} value={usedBytes}/>
+          </div>
+          <p>{capacityNotice ? '词库接近上限，可以整理不常用的词条。' : '修改会在下一次录音时生效。'}</p>
+          <details className="dictionary-library-details"><summary>词库说明</summary><div className="dictionary-library-notes">
+            <p>词条作为提示提交给当前语音识别服务，不会强制替换结果，也不会自动从历史中添加。</p>
+            <p>从 Typeless 导入会读取本机最近缓存的词汇，原词库保持不变。如刚修改过 Typeless 词典，请先打开它的词典页更新，再回来导入。</p>
+            <p>每条最多 {dictionaryLimits.termScalars} 字符，还可用 {Math.max(0, dictionaryLimits.contextBytes - usedBytes)} 字节。容量包含词汇和必要的提示格式。</p>
+          </div></details>
+        </div>
+        <div className="dictionary-batch">
+          <h2>一次添加多个词</h2>
+          <p>每行一个词，重复词会跳过。</p>
+          <Button disabled={!available || busy} onClick={event => openEditor('bulk', undefined, event.currentTarget)}><PlusIcon/>批量添加</Button>
+        </div>
+      </aside>}
+    </div>
 
     <Dialog.Root open={Boolean(editor)} onOpenChange={open => {if (!open) closeEditor();}}>
       <Dialog.Content className="dictionary-editor" maxWidth="520px" aria-busy={busy} onOpenAutoFocus={event => {event.preventDefault(); focusAfterRender(() => editor?.kind === 'bulk' ? bulkInput.current : input.current);}} onCloseAutoFocus={event => event.preventDefault()} onInteractOutside={event => {if (busy) event.preventDefault();}} onEscapeKeyDown={event => {if (busy) event.preventDefault();}}>
         {editor && <>
           <Dialog.Title>{editor.kind === 'bulk' ? '批量添加' : editor.id ? '编辑词条' : '添加到词典'}</Dialog.Title>
           <Dialog.Description className="dictionary-dialog-description">{editorDescription}</Dialog.Description>
-          <form noValidate onSubmit={event => {event.preventDefault(); void save().catch(() => {});}}>
+          <form noValidate onSubmit={event => {event.preventDefault(); void save().catch(() => {});}} onKeyDown={event => {
+            if (event.target === bulkInput.current && event.ctrlKey && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!busy && editor.text.trim()) event.currentTarget.requestSubmit();
+            }
+          }}>
             <label className="dictionary-field-label" htmlFor="dictionary-term">{editor.kind === 'bulk' ? '每行一个词条' : '词条'}</label>
             {editor.kind === 'bulk' ? <TextArea ref={bulkInput} id="dictionary-term" value={editor.text} disabled={busy} placeholder={'SpeakMode\n人机交互\nPolyU'} rows={5} aria-invalid={triedSave && Boolean(validation)} aria-describedby={'dictionary-field-help' + (triedSave && validation ? ' dictionary-field-error' : '')} onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/> : <TextField.Root ref={input} id="dictionary-term" value={editor.text} disabled={busy} placeholder="输入新词，例如 SpeakMode" aria-invalid={triedSave && Boolean(validation)} aria-describedby={'dictionary-field-help' + (triedSave && validation ? ' dictionary-field-error' : '')} onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/>}
-            <div className="dictionary-field-meta"><p id="dictionary-field-help">{editor.kind === 'bulk' ? '空行忽略，整批保存。' : '保留原有拼写与大小写。'}</p><span>{editor.kind === 'bulk' ? batch.terms.length + ' / 200 行' : Array.from(editor.text.trim()).length + ' / 80'}</span></div>
+            <div className="dictionary-field-meta"><p id="dictionary-field-help">{editor.kind === 'bulk' ? '空行忽略。按 Ctrl + Enter 整批保存。' : '保留原有拼写与大小写。'}</p><span>{editor.kind === 'bulk' ? batch.terms.length + ' / 200 行' : Array.from(editor.text.trim()).length + ' / 80'}</span></div>
             {triedSave && validation && <p id="dictionary-field-error" className="dictionary-field-error" role="alert">{validation}</p>}
             {editorStale && <p className="dictionary-field-error" role="alert">词库已更新，保存时会核对最新版本。</p>}
             {editor.conflict && editor.id && <p className="dictionary-current-value">{dictionary?.entries.find(entry => entry.id === editor.id) ? '当前已保存：' + dictionary.entries.find(entry => entry.id === editor.id)!.term : '此词条已被删除。草稿仍保留，可复制后重新添加。'}</p>}

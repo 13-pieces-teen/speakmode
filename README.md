@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/status.svg" alt="当前桌面源码 v0.2.50 · Windows x64 · 自备 API Key · Tauri 2、Rust 与 React" width="594" />
+  <img src="docs/assets/readme/status.svg" alt="当前桌面源码 v0.3.0 · Windows x64 · 自备 API Key · Tauri 2、Rust 与 React" width="594" />
 </p>
 
 <p align="center">
@@ -66,14 +66,14 @@
 - **成稿语言独立选择**：跟随口述，或整理为英文成稿。
 - **个人词典**：手工维护、批量添加、纠词记忆，也可导入本机已缓存的 Typeless 词表。
 - **可选个性化**：设置职业背景、通用表达习惯与场合覆盖，用同一段原文对照试写。
-- **紧凑录音浮条**：显示录音与处理状态；实时字幕可在设置中开启。
+- **紧凑录音浮条**：显示麦克风音量和处理进度。在设置中开启实时字幕后，可以展开回看，按 Esc 返回实时字幕。
 - **保留可用结果**：整理异常先尝试兜底自动整理；只有完整整理通过后才保存成稿并尝试输入。仍未完成时保留识别稿供重试。
 
 <a id="screenshots"></a>
 
 ## 界面一览
 
-最近结果、场合和输入偏好，都在首页。常用操作保持直接，核对与调整按需展开。
+在首页查看口述统计、最近成稿和输入偏好。口述日历按日期显示使用次数，还能查看活跃天数和连续使用天数。
 
 <p align="center">
   <a href="docs/assets/readme/home.png"><img src="docs/assets/readme/home.png" alt="当前 SpeakMode 首页：录音快捷键、今日概览、邮件沟通场合和最近一次成稿" width="1000" /></a>

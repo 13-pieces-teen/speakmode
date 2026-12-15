@@ -47,6 +47,7 @@ bridge = bridge.replace('let callbackId = 0, revision = 1;', '''let callbackId =
 bridge = bridge.replace("if(name==='audio.listDevices')return [];", '''if(name==='audio.listDevices')return [];
    if(name==='app.ackMainResult'){fixture.snapshot.mainResultRequest=null;return null;}
    if(name==='personalization.get')return {version:1,enabled:false,activeProfileId:null,profiles:[],preferences:{sentenceStyle:'default',tone:'natural',keepEnglishTerms:false,fewerCourtesies:false,paragraphs:false,lists:false},sceneOverrides:[]};
+   if(name==='usage.activity')return {days:[]};
    if(name==='usage.today'||name==='usage.total')return copy(fixture.snapshot.usage);
    if(name==='recoverable.copy')return null;
    if(name==='preferences.update'){Object.assign(fixture.snapshot.preferences,payload.patch);fixture.snapshot.preferences.version++;return copy(fixture.snapshot.preferences);}

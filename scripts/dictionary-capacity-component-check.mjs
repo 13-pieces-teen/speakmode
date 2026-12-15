@@ -47,6 +47,9 @@ const component=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarg
 await writeFile(out+'/component.mjs',`import {element,Fragment} from ${JSON.stringify(pathToFileURL(stubPath).href)};\n`+component);
 const {DictionaryPage}=await import(pathToFileURL(out+'/component.mjs')),hooks=await import(pathToFileURL(stubPath));
 globalThis.requestAnimationFrame=fn=>fn();
+// A closed dialog returns focus to the document when no new control took it.
+const body={};
+globalThis.document={body,activeElement:body};
 const nodes=tree=>{const values=[];const visit=value=>{if(Array.isArray(value))return value.forEach(visit);if(!value||typeof value!=='object')return;values.push(value);visit(value.props?.children);};visit(tree);return values;};
 const text=tree=>{const parts=[];const visit=value=>{if(typeof value==='string'||typeof value==='number')parts.push(value);else if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')visit(value.props?.children);};visit(tree);return parts.join(' ').replace(/\s+/g,' ');};
 const find=(tree,test)=>nodes(tree).find(test),button=(tree,label)=>find(tree,node=>node.type==='button'&&(text(node)===label||node.props['aria-label']===label));
@@ -64,8 +67,11 @@ const tests=[];
 async function test(name,run){try{await run();tests.push({name,status:'PASS'});}catch(error){tests.push({name,status:'FAIL',error:String(error)});}}
 await test('Saved library displays serialized UTF8 bytes and remaining budget, not character count or provider capacity',async()=>{
  const env=setup(['A','术语','😀','"\\']);const tree=await env.settle();
- assert.match(text(tree),/已用 43 \/ 4000 字节/);assert.match(text(tree),/剩余 3957 字节/);
- const meter=find(tree,node=>node.type==='meter');assert.equal(meter.props.value,43);assert.equal(meter.props.max,4000);assert.equal(meter.props['aria-label'],'词库容量');
+ assert.match(text(tree),/字节 43 \/ 4000/);assert.match(text(tree),/还可用 3957 字节/);
+ const count=find(tree,node=>node.type==='meter'&&node.props['aria-label']==='词条数量');
+ assert.equal(count.props.value,4);assert.equal(count.props.max,200);
+ const meter=find(tree,node=>node.type==='meter'&&node.props['aria-label']==='词库容量');
+ assert.equal(meter.props.value,43);assert.equal(meter.props.max,4000);
  assert.equal(env.calls.filter(call=>call.name!=='dictionary.list').length,0);
 });
 await test('Editing previews a replacement before save, warns at 4001 bytes and frees the old word budget when shortened',async()=>{
@@ -73,19 +79,19 @@ await test('Editing previews a replacement before save, warns at 4001 bytes and 
  button(env.render(),'编辑词条 '+terms[47]).props.onClick();env.fill('x'.repeat(78)+'4é');
  let tree=env.render();assert.match(text(tree),/草稿容量上限 4001 \/ 4000 字节/);assert.match(text(tree),/可能超出 1 字节/);assert.equal(button(tree,'保存词条').props.disabled,false);
  env.fill('Short');tree=env.render();assert.match(text(tree),/草稿容量上限 3925 \/ 4000 字节/);assert.match(text(tree),/至少剩余 75 字节/);assert.doesNotMatch(text(tree),/可能超出/);
- assert.equal(find(tree,node=>node.type==='meter').props.value,4000);assert.equal(env.calls.filter(call=>call.name!=='dictionary.list').length,0);
+ assert.equal(find(tree,node=>node.type==='meter'&&node.props['aria-label']==='词库容量').props.value,4000);assert.equal(env.calls.filter(call=>call.name!=='dictionary.list').length,0);
  env.fill('x'.repeat(81));assert.doesNotMatch(text(env.render()),/草稿容量上限/);
 });
 await test('A full dictionary still submits Unicode-equivalent bulk terms unchanged for authoritative native deduplication',async()=>{
  const terms=['Straße',...Array.from({length:199},(_,i)=>'term'+i)],env=setup(terms,async(name,payload,desktop)=>{
   assert.equal(name,'dictionary.import');assert.deepEqual(payload,{terms:['STRASSE'],expectedVersion:1});return desktop.dictionary;
- });await env.settle();button(env.render(),'新词').props.onClick();button(env.render(),'批量添加').props.onClick();env.fill('STRASSE');
+ });await env.settle();button(env.render(),'新词').props.onClick();find(env.render(),node=>node.props.className==='dictionary-bulk-link').props.onClick();env.fill('STRASSE');
  const tree=env.render();assert.match(text(tree),/重复词尚未合并/);assert.match(text(tree),/合并前 201 条/);assert.equal(button(tree,'添加词条').props.disabled,false);
  await env.save();assert.match(text(env.render()),/已添加 0 个词条，跳过 1 个重复词条/);assert.equal(env.desktop.dictionary.entries.length,200);
  assert.equal(env.calls.filter(call=>call.name==='dictionary.import').length,1);
 });
 await test('Native capacity rejection retains the whole draft and never claims a partial save',async()=>{
- const env=setup([],async()=>{throw new Error('词库超出容量限制，未保存。');});await env.settle();button(env.render(),'新词').props.onClick();button(env.render(),'批量添加').props.onClick();
+ const env=setup([],async()=>{throw new Error('词库超出容量限制，未保存。');});await env.settle();button(env.render(),'批量添加').props.onClick({currentTarget:null});
  const value=Array.from({length:20},(_,i)=>'术'.repeat(70)+'-'+i).join('\n');env.fill(value);assert.match(text(env.render()),/可能超出/);
  await assert.rejects(env.save(),/容量限制/);const tree=env.render();assert.equal(find(tree,node=>node.type==='textarea').props.value,value);
  assert.match(text(tree),/词库超出容量限制，未保存/);assert.doesNotMatch(text(tree),/已添加 \d/);assert.equal(env.desktop.dictionary.entries.length,0);

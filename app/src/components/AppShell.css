@@ -1,0 +1,168 @@
+/* The brand and nav share a single inset rail. The shorter drag strip
+   leaves the page free to scroll alongside the brand. */
+.desktop-frame {
+  --sm-sidebar-width: calc(clamp(184px, 14vw, 232px) + 8px);
+  --chrome-height: 36px;
+  --brand-height: 60px;
+  display: grid;
+  grid-template-rows: var(--chrome-height) minmax(0, 1fr);
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: #fff;
+}
+.desktop-frame .window-titlebar { grid-template-rows: var(--chrome-height); }
+.desktop-frame .window-control:not(:hover) { color: #161616; }
+.desktop-frame .window-brand {
+  /* The lower part of the brand is still a native window drag target. */
+  z-index: 1;
+  align-self: start;
+  margin: 8px 0 0 8px;
+  height: var(--brand-height);
+  padding: 18px 20px 0;
+  border-radius: 20px 20px 0 0;
+  background: #f8f8f8;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--sm-sidebar-width) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+.app-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: calc(8px + var(--brand-height) - var(--chrome-height)) 0 8px 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 10px;
+  border-radius: 0 0 20px 20px;
+  background: #f8f8f8;
+}
+
+/* Keep all six destinations in one navigation landmark, with Settings
+   below the recorder on a vertical rail. */
+.main-nav { display: contents; }
+.nav-item {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #505050;
+  font-size: 15px;
+  font-weight: 425;
+  text-align: left;
+  transition: background-color 140ms, color 140ms;
+}
+.nav-item svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: .28; }
+.nav-item:hover { color: #161616; background: #efefef; }
+.nav-item[aria-current=page] { color: #111; background: #e6e6e6; font-weight: 535; }
+.nav-item:focus-visible { outline-offset: -2px; }
+.settings-nav { order: 1; position: relative; }
+.settings-nav::before {
+  content: "";
+  position: absolute;
+  inset: -9px 0 auto;
+  height: 1px;
+  background: #eaeaea;
+}
+
+.sidebar-panel {
+  flex: none;
+  margin: auto 0 24px;
+  padding: 14px 12px 12px;
+  background: #fff;
+  border-radius: 16px;
+}
+.sidebar-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 2px 12px;
+  color: #525252;
+  font-size: 13px;
+}
+.sidebar-status::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #929292;
+}
+.sidebar-status[data-ready=true]::before { background: #20966b; }
+.app-sidebar .sidebar-record.rt-Button {
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding: 7px;
+  gap: 6px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  box-shadow: none;
+}
+.sidebar-record.rt-Button svg { width: 17px; height: 17px; }
+.sidebar-record.rt-Button:disabled { color: #5d5d5d; background: #eee; }
+.sidebar-record span { white-space: normal; text-wrap: balance; overflow-wrap: anywhere; }
+
+@media (min-width: 741px) and (max-width: 960px) {
+  .desktop-frame { --sm-sidebar-width: 90px; --brand-height: 48px; }
+  .desktop-frame .window-brand { justify-content: center; padding: 10px 0 0; }
+  .desktop-frame .brand > span:last-child, .sidebar-status { display: none; }
+  .app-sidebar { padding: 6px 6px 10px; }
+  .sidebar-panel { padding: 0; }
+  .sidebar-record .sidebar-cloud { display: none; }
+  .nav-item, .app-sidebar .sidebar-record.rt-Button {
+    flex-direction: column;
+    justify-content: center;
+    padding: 6px 3px;
+    gap: 3px;
+    font-size: 12px;
+    border-radius: 12px;
+  }
+}
+
+@media (max-width: 740px) {
+  .desktop-frame { --sm-sidebar-width: 160px; --chrome-height: 42px; }
+  .desktop-frame .window-brand { height: 100%; margin: 0; padding: 0 14px; background: transparent; }
+  .desktop-frame .brand { font-size: 17px; }
+  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app-sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    margin: 0 8px;
+    padding: 4px;
+    border-radius: 14px;
+  }
+  .main-nav { flex: 1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
+  .nav-item { justify-content: center; gap: 5px; padding: 5px 2px; font-size: 13px; }
+  .nav-item svg { width: 16px; height: 16px; }
+  .sidebar-panel { margin: 0; padding: 0; background: transparent; }
+  .settings-nav::before, .sidebar-status { display: none; }
+  .app-sidebar .sidebar-record.rt-Button { min-height: 38px; max-width: 148px; padding: 6px 10px; font-size: 13px; }
+}
+
+@media (max-width: 665px) {
+  .nav-item { flex-direction: column; gap: 3px; font-size: 12px; line-height: 18px; }
+  .app-sidebar .sidebar-record.rt-Button { width: 38px; padding: 0; }
+  .sidebar-record span { display: none; }
+}
+@media (max-width: 485px) {
+  .app-sidebar { margin-inline: 4px; gap: 3px; }
+  .main-nav { gap: 1px; }
+  .nav-item { font-size: 11px; padding-inline: 0; letter-spacing: -.3px; }
+}
+@media (max-width: 359px) {
+  .nav-item { font-size: 10px; letter-spacing: -.7px; }
+}

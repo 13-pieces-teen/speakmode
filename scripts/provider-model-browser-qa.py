@@ -58,7 +58,11 @@ CONFIGURE = """
     provider.credentialConfigured=provider.asrCredentialConfigured&&provider.rewriteCredentialConfigured;
     provider.configured=provider.credentialConfigured;
    };
+   if(name==='usage.activity')return {days:[]};
    if(name==='usage.today')return copy(fixture.snapshot.usage);
+   if(name==='personalization.get')return {version:1,enabled:false,activeProfileId:null,profiles:[],sceneOverrides:[],
+     preferences:{sentenceStyle:'default',tone:'natural',keepEnglishTerms:false,fewerCourtesies:false,paragraphs:false,lists:false}};
+   if(name==='update.status')return {currentVersion:'0.0.0-qa',state:'idle'};
    if(name==='provider.configure') {
     if(fixture.providerSaveFailures>0){fixture.providerSaveFailures--;throw new Error('Synthetic provider save rejected');}
     if(payload.expectedVersion!==fixture.snapshot.provider.config.version)throw new Error('Synthetic stale settings');
@@ -123,7 +127,8 @@ def choose_provider(page, stage, label):
 
 def assert_isolated(page, credentials=False):
     # Even an accidental unexpected command rejected by the bridge must fail QA.
-    allowed = {'state.snapshot', 'audio.listDevices', 'history.list', 'history.get', 'usage.today', 'provider.configure'}
+    allowed = {'state.snapshot', 'audio.listDevices', 'history.list', 'history.get', 'usage.today', 'usage.activity',
+               'personalization.get', 'update.status', 'provider.configure'}
     if credentials:
         allowed.update(('credential.set', 'credential.delete'))
     unexpected = [call['name'] for call in qa.command_ledger(page) if call['name'] not in allowed]

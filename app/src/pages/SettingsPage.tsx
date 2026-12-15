@@ -1,14 +1,15 @@
 import { AppWritingSettings } from '../components/AppWritingSettings';
 import { appWritingIsDefault } from '../appWriting';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Button, Select, Switch } from '@radix-ui/themes';
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, FileTextIcon, GearIcon, KeyboardIcon, MixerHorizontalIcon, ResetIcon } from '@radix-ui/react-icons';
+import { ArrowRightIcon, CheckIcon, ChevronDownIcon, FileTextIcon, GearIcon, KeyboardIcon, LockClosedIcon, MixerHorizontalIcon, ReaderIcon, ResetIcon, UpdateIcon } from '@radix-ui/react-icons';
 import type { BuiltinMode, Mode } from '../model';
 import { allBuiltinModes, scenarioOptions, isBuiltinMode } from '../modes';
 import { useModes } from '../hooks/useModes';
 import { defaultPreferences, languageLabels, type Preferences, type RecognitionLanguage, type DeliveryMode } from '../preferences';
 import { PageHeading } from '../components/ui';
 import { SettingsSection, SettingRow } from '../components/SettingsControls';
+import { focusSection } from '../components/focusInView';
 import { ShortcutEditor } from '../components/ShortcutEditor';
 import { ProviderSettings } from '../components/ProviderSettings';
 import { UpdateSettings } from '../components/UpdateSettings';
@@ -17,12 +18,75 @@ import { errorMessage } from '../services/bridge';
 import './settings.css';
 
 export interface SettingsPageProps {
+  initialSection?: SettingsSectionId;
   defaultMode: Mode;
   onDefaultModeChange: (mode: Mode) => Promise<void>;
   preferences: Preferences;
   onPreferencesChange: (next: Preferences, captureId?: string) => Promise<void>;
   onManageModes: () => void;
   onOnboarding?: () => void;
+}
+
+const sections = [
+  { id: 'recording', name: '录音与输入', short: '录音', icon: KeyboardIcon },
+  { id: 'output', name: '整理与输出', short: '输出', icon: MixerHorizontalIcon },
+  { id: 'general', name: '通用偏好', short: '通用', icon: GearIcon },
+  { id: 'provider', name: '云端服务', short: '云端', icon: LockClosedIcon },
+  { id: 'updates', name: '应用更新', short: '更新', icon: UpdateIcon },
+] as const;
+export type SettingsSectionId = typeof sections[number]['id'];
+
+function jumpToSection(id: SettingsSectionId) {
+  focusSection(document.getElementById(`settings-${id}`));
+}
+
+// Keep all forms mounted when switching sections, including unsaved provider fields.
+function SettingsNavigation({ initialSection, providerNotice }: {
+  initialSection?: SettingsSectionId;
+  providerNotice: string;
+}) {
+  const navigation = useRef<HTMLElement>(null);
+  const [current, setCurrent] = useState<SettingsSectionId>(initialSection ?? 'recording');
+  useLayoutEffect(() => {
+    const nav = navigation.current;
+    const main = nav?.closest('main');
+    if (!nav || !main) return;
+    const targets = sections.map(({ id }) => ({ id, element: document.getElementById(`settings-${id}`) }));
+    if (initialSection) jumpToSection(initialSection);
+    const sync = () => {
+      // The index moves from beside the forms to above them on narrow windows.
+      const top = main.getBoundingClientRect().top + parseFloat(getComputedStyle(main).scrollPaddingTop);
+      // On tall displays several headings can share the same final scroll position.
+      if (main.scrollTop + main.clientHeight >= main.scrollHeight - 1) {
+        const focused = targets.find(({ element }) => element?.contains(document.activeElement) && element.getBoundingClientRect().top >= top - 1);
+        setCurrent(focused?.id ?? 'updates');
+        return;
+      }
+      const active = targets.filter(({ element }) => element && element.getBoundingClientRect().top <= top + 24).at(-1);
+      setCurrent(active?.id ?? 'recording');
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(main);
+    for (const { element } of targets) if (element) observer.observe(element);
+    main.addEventListener('scroll', sync, { passive: true });
+    main.addEventListener('focusin', sync);
+    sync();
+    return () => {
+      main.removeEventListener('scroll', sync);
+      main.removeEventListener('focusin', sync);
+      observer.disconnect();
+    };
+  }, [initialSection]);
+
+  return <nav className="settings-navigation" aria-label="设置分类" ref={navigation}>
+    {sections.map(({ id, name, short, icon: Icon }) => <button key={id} type="button" aria-label={name}
+      aria-controls={`settings-${id}`} aria-current={current === id ? 'location' : undefined}
+      aria-description={id === 'provider' ? providerNotice || undefined : undefined}
+      onClick={() => jumpToSection(id)}>
+      <Icon aria-hidden="true" /><span className="settings-navigation-full">{name}</span><span className="settings-navigation-short">{short}</span>
+      {id === 'provider' && providerNotice && <span className="settings-navigation-notice" title={providerNotice} aria-hidden="true">{providerNotice}</span>}
+    </button>)}
+  </nav>;
 }
 
 const modeDescriptions = Object.fromEntries(allBuiltinModes.map(mode=>[mode.id,mode.detail])) as Record<BuiltinMode,string>;
@@ -54,20 +118,42 @@ function ModeExample({ mode }: { mode: BuiltinMode }) {
   </details>;
 }
 
-export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, onPreferencesChange, onManageModes, onOnboarding }: SettingsPageProps) {
+export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange, preferences, onPreferencesChange, onManageModes, onOnboarding }: SettingsPageProps) {
   const catalog = useModes();
-  const { available, devices, devicesStatus, errors, command, refresh } = useDesktop();
+  const { available, devices, devicesStatus, errors, command, refresh, provider } = useDesktop();
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
   const [saving, setSaving] = useState(false);
   const [providerDraft, setProviderDraft] = useState({dirty:false,pending:false});
   const savingRef = useRef(false);
+  const saveFocus = useRef<HTMLElement | null>(null);
   const [resetRevision, setResetRevision] = useState(0);
   const disabled = !available || saving;
   const systemDefault = '__system_default__';
   const devicesReady = devicesStatus === 'ready';
   const deviceReadError = errors.find(issue => issue.scope === 'transport' && issue.operation === 'devices')?.message;
   const realDevices = devicesReady ? devices.filter(device => device.id && device.id !== systemDefault) : [];
-  const selectedDeviceMissing = preferences.microphoneId !== null && !realDevices.some(device => device.id === preferences.microphoneId);
+  const selectedDevice = realDevices.find(device => device.id === preferences.microphoneId);
+  const selectedDeviceMissing = preferences.microphoneId !== null && !selectedDevice;
+  const deviceHint = !available ? '设备列表仅在桌面应用中可用。'
+    : devicesStatus === 'error' ? '设备列表读取失败，旧列表暂不可选。已保存的麦克风选择保持不变。'
+    : !devicesReady ? '正在读取设备列表，已保存的麦克风选择保持不变。'
+    : !realDevices.some(device => device.available !== false) ? '尚未取得可用设备，请检查麦克风连接和系统权限。'
+    : selectedDeviceMissing || selectedDevice?.available === false ? '已选设备暂不可用，请选择其他设备或系统默认。'
+    : null;
+
+  // Disabling a focused control during a native save drops focus to the body.
+  // Respect a new focus target if the user moved on while the command was pending.
+  useLayoutEffect(() => {
+    if (saving) return;
+    const control = saveFocus.current;
+    saveFocus.current = null;
+    if (!control) return;
+    // Enter may still dispatch a click when a local save resolves immediately.
+    const frame = requestAnimationFrame(() => {
+      if (control.isConnected && document.activeElement === document.body) control.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [saving]);
 
   async function save(target: FeedbackTarget, action: () => Promise<void>, message: string) {
     if (!available || savingRef.current) {
@@ -75,6 +161,9 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
       if (!savingRef.current) setFeedback({ target, state: 'error', message });
       throw new Error(message);
     }
+    const active = document.activeElement;
+    saveFocus.current = active instanceof HTMLElement && active.matches('.settings-page :is([role="switch"], select)')
+      ? active : document.querySelector('.settings-page [role="combobox"][aria-expanded="true"]');
     savingRef.current = true;
     setSaving(true);
     setFeedback({ target, state: 'saving', message: '正在保存设置…' });
@@ -105,24 +194,33 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
   }
 
   return <div className="settings-page" aria-busy={saving}>
-    {onOnboarding && <div className="environment-banner"><div><strong>重新体验使用引导</strong><p>测试快捷键，练习聊天消息与文档成稿。</p></div><Button variant="soft" disabled={disabled} onClick={onOnboarding}>打开使用引导</Button></div>}
     <PageHeading title="设置" />
-    <div className="settings-preview-note"><p id="settings-preview-scope">{available
-      ? '设置保存到本机。麦克风、语言与默认场合 的更改用于下一次口述。'
-      : '当前为浏览器预览。请在 SpeakMode 桌面应用中修改设备、系统偏好和云端服务配置。'}</p></div>
-    <div className="settings-sections">
-      <SettingsSection title="录音与输入" icon={<KeyboardIcon />}>
+    <p className="settings-preview-note" id="settings-preview-scope">{available
+      ? '偏好保存在本机。录音设备、语言和默认场合的更改将在下次口述时生效。'
+      : '当前为只读预览，请在 SpeakMode 桌面应用中修改设置。'}</p>
+    <div className="settings-aside">
+      <SettingsNavigation initialSection={initialSection} providerNotice={providerDraft.pending ? '处理中' :
+        providerDraft.dirty ? '未保存' : available && !provider.configured ? '待配置' : ''} />
+      {onOnboarding && <div className="settings-guide">
+        <p>测试快捷键，再试试用口述写消息和文档。</p>
+        <Button disabled={disabled} onClick={onOnboarding} title="测试快捷键，练习聊天消息与文档成稿">
+          <ReaderIcon aria-hidden="true" />打开使用引导
+        </Button>
+      </div>}
+    </div>
+    <div className="settings-sections sm-dotted">
+      <SettingsSection id="settings-recording" title="录音与输入" icon={<KeyboardIcon />}>
         <div className="setting-row settings-shortcut-row">
-          <div className="setting-row-copy"><h3>录音快捷键</h3><p>按一次开始，再按一次结束。注册成功后保存。</p></div>
+          <div className="setting-row-copy"><h3>录音快捷键</h3><p>按一次开始，再按一次结束。</p></div>
           <ShortcutEditor key={resetRevision} value={preferences.shortcut} disabled={disabled} onChange={(value, captureId) => update('shortcut', value, '录音快捷键', captureId)} />
           {feedback?.state === 'saving' && <SettingFeedback feedback={feedback} target="shortcut" />}
         </div>
-        <SettingRow title="麦克风" description="更改用于下一次口述，当前会话不会切换设备。" htmlFor="microphone-device" feedback={<SettingFeedback feedback={feedback} target="microphoneId" />}>
+        <SettingRow title="麦克风" description="系统默认会跟随 Windows 的输入设备。" htmlFor="microphone-device" feedback={<SettingFeedback feedback={feedback} target="microphoneId" />}>
           <div className="settings-delivery-control">
             <Select.Root value={preferences.microphoneId ?? systemDefault} disabled={disabled || !devicesReady}
               onValueChange={value => handle(update('microphoneId', value === systemDefault ? null : value, '麦克风（下一次口述生效）'))}>
               <Select.Trigger id="microphone-device" aria-label="麦克风" aria-describedby="microphone-device-description microphone-device-hint" variant="surface" className="settings-select" />
-              <Select.Content position="popper" sideOffset={6}>
+              <Select.Content position="popper" sideOffset={6} className="settings-device-menu">
                 <Select.Item value={systemDefault}>系统默认</Select.Item>
                 {selectedDeviceMissing && <Select.Item value={preferences.microphoneId!} disabled>{devicesReady ? '已选设备（当前不可用）' : '已选设备（列表待确认）'}</Select.Item>}
                 {realDevices.map(device => <Select.Item key={device.id} value={device.id} disabled={device.available === false}>
@@ -130,17 +228,17 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
                 </Select.Item>)}
               </Select.Content>
             </Select.Root>
-            <p id="microphone-device-hint" className="settings-control-hint">{!available ? '设备列表仅在桌面应用中可用。' : devicesStatus === 'error' ? '设备列表读取失败，旧列表暂不可选。已保存的麦克风选择保持不变。' : !devicesReady ? '正在读取设备列表；已保存的麦克风选择保持不变。' : !realDevices.length ? '尚未取得可用设备，请检查麦克风连接和系统权限。' : selectedDeviceMissing ? '已选设备暂不可用；请选择其他设备或系统默认。' : '设备列表来自系统；系统默认会跟随 Windows 输入设置。'}</p>
+            <p id="microphone-device-hint" className="settings-control-hint">{deviceHint}</p>
             {devicesStatus === 'error' && <div className="settings-device-recovery"><p className="settings-error" role="alert">{deviceReadError ?? '无法读取设备列表。'}</p><Button size="2" variant="soft" color="gray" disabled={disabled} onClick={() => void refresh()}>重新读取设备</Button></div>}
           </div>
         </SettingRow>
-        <SettingRow title="轻语增强" description="适合安静环境下轻声输入，下次录音生效。" htmlFor="soft-voice-enabled" feedback={<SettingFeedback feedback={feedback} target="softVoiceEnabled" />}>
+        <SettingRow title="轻语增强" description="适合在安静环境中轻声说话，下次录音生效。" htmlFor="soft-voice-enabled" feedback={<SettingFeedback feedback={feedback} target="softVoiceEnabled" />}>
           <Switch id="soft-voice-enabled" aria-describedby="soft-voice-enabled-description settings-preview-scope" disabled={disabled} checked={preferences.softVoiceEnabled} onCheckedChange={value => handle(update('softVoiceEnabled', value, '轻语增强（下一次口述生效）'))} />
         </SettingRow>
-        <SettingRow title="实时字幕" description="录音时显示单行识别文字，关闭后仍正常识别与保留结果。" htmlFor="recorder-captions-enabled" feedback={<SettingFeedback feedback={feedback} target="recorderCaptionsEnabled" />}>
+        <SettingRow title="实时字幕" description="录音时显示字幕。关闭后仍会识别并生成结果。" htmlFor="recorder-captions-enabled" feedback={<SettingFeedback feedback={feedback} target="recorderCaptionsEnabled" />}>
           <Switch id="recorder-captions-enabled" aria-describedby="recorder-captions-enabled-description" disabled={disabled} checked={preferences.recorderCaptionsEnabled} onCheckedChange={value => handle(update('recorderCaptionsEnabled', value, '实时字幕'))} />
         </SettingRow>
-        <SettingRow title="识别语言" description="中英文混合输入时，保留自动检测。下一次口述生效。" htmlFor="recognition-language" feedback={<SettingFeedback feedback={feedback} target="language" />}>
+        <SettingRow title="识别语言" description="中英文交替口述时，建议使用自动检测。" htmlFor="recognition-language" feedback={<SettingFeedback feedback={feedback} target="language" />}>
           <Select.Root value={preferences.language} disabled={disabled} onValueChange={value => handle(update('language', value as RecognitionLanguage, '识别语言（下一次口述生效）'))}>
             <Select.Trigger id="recognition-language" aria-label="识别语言" aria-describedby="recognition-language-description settings-preview-scope" variant="surface" className="settings-select" />
             <Select.Content position="popper" sideOffset={6}>
@@ -150,8 +248,10 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title="整理与输出" icon={<MixerHorizontalIcon />}>
-        <SettingRow title="默认场合" description="用于下一次口述，已有记录与当前会话保持不变。" htmlFor="settings-default-mode" feedback={<SettingFeedback feedback={feedback} target="defaultMode" />}>
+      <SettingsSection id="settings-output" title="整理与输出" icon={<MixerHorizontalIcon />}>
+        <SettingRow title="默认场合" description="用于下一次口述，已有记录与当前会话保持不变。" htmlFor="settings-default-mode"
+          action={<Button variant="ghost" size="2" onClick={onManageModes}>管理场合<ArrowRightIcon /></Button>}
+          feedback={<SettingFeedback feedback={feedback} target="defaultMode" />}>
           <div className="settings-mode-control">
             <Select.Root value={defaultMode} disabled={disabled}
               onValueChange={value => handle(save('defaultMode', () => onDefaultModeChange(value as Mode), `默认场合已保存为${catalog.label(value as Mode)}，下一次口述生效。`))}>
@@ -162,12 +262,9 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
               </Select.Content>
             </Select.Root>
             <p id="settings-mode-hint" className="settings-control-hint settings-mode-description">{isBuiltinMode(defaultMode) ? modeDescriptions[defaultMode] : catalog.findMode(defaultMode)?.instructions}</p>
-            <Button variant="ghost" size="2" onClick={onManageModes}>管理场合<ArrowRightIcon /></Button>
           </div>
         </SettingRow>
         {isBuiltinMode(defaultMode) && <ModeExample mode={defaultMode} />}
-        <AppWritingSettings key={resetRevision} value={preferences.appWriting} disabled={disabled} onChange={next => update('appWriting', next, '应用表达偏好（下一次口述生效）')} />
-        <SettingFeedback feedback={feedback} target="appWriting" />
         <SettingRow title="成稿交付" description="选择结束口述后如何使用整理结果。下一次口述生效。" htmlFor="delivery-mode" feedback={<SettingFeedback feedback={feedback} target="delivery" />}>
           <div className="settings-delivery-control">
             <Select.Root value={preferences.delivery} disabled={disabled} onValueChange={value => handle(update('delivery', value as DeliveryMode, '成稿交付方式（下一次口述生效）'))}>
@@ -180,9 +277,12 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
             <p className="settings-control-hint" id="delivery-mode-hint">{preferences.delivery === 'insert' ? '写入结束口述时的输入位置；无法确认时保留成稿供复制。' : '先查看结果，确认后再手动复制。'}</p>
           </div>
         </SettingRow>
+        <AppWritingSettings key={resetRevision} value={preferences.appWriting} disabled={disabled}
+          feedback={<SettingFeedback feedback={feedback} target="appWriting" />}
+          onChange={next => update('appWriting', next, '应用表达偏好（下一次口述生效）')} />
       </SettingsSection>
 
-      <SettingsSection title="通用偏好" icon={<GearIcon />}>
+      <SettingsSection id="settings-general" title="通用偏好" icon={<GearIcon />}>
         <SettingRow title="保留口述记录" description="保存识别稿与整理结果，方便回看。每次开始口述时确定是否保存。" htmlFor="keep-history" feedback={<SettingFeedback feedback={feedback} target="keepHistory" />}>
           <Switch id="keep-history" aria-describedby="keep-history-description settings-preview-scope" disabled={disabled} checked={preferences.keepHistory} onCheckedChange={value => handle(update('keepHistory', value, '记录偏好（下一次口述生效）'))} />
         </SettingRow>
@@ -195,7 +295,8 @@ export function SettingsPage({ defaultMode, onDefaultModeChange, preferences, on
       <UpdateSettings installBlocked={saving||providerDraft.pending?'正在保存设置，请完成后再安装更新。':providerDraft.dirty?'请先保存或取消云端服务中尚未保存的修改，再安装更新。':undefined} />
     </div>
     <footer className="settings-footer">
-      <div className="settings-feedback"><SettingFeedback feedback={feedback} target="reset" /></div>
+      <div className="settings-feedback">{feedback?.target === 'reset' ? <SettingFeedback feedback={feedback} target="reset" />
+        : <p>恢复默认偏好会保留自定义场合、已有记录和 API Key。</p>}</div>
       <Button variant="ghost" color="gray" disabled={disabled || isDefault} onClick={() => handle(reset())}><ResetIcon />恢复默认设置</Button>
     </footer>
   </div>;

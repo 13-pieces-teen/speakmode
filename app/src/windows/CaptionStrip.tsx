@@ -1,4 +1,5 @@
 import {memo,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {ArrowDownIcon,ChevronDownIcon} from '@radix-ui/react-icons';
 import type {CaptionItem,LiveSession} from '../services/contracts';
 import {captionSnapshot,captionTail,followCaptionOffset,hasNewFinal,mergeCaptions} from './captions';
 
@@ -27,9 +28,9 @@ const Segment=memo(function Segment({item}:{item:CaptionItem}){
 export function CaptionStrip({identity,session,reportRender}:{identity:string;session:LiveSession|null;reportRender?:(token:string,asrAttemptId:string|null)=>void}){
  const items=useCaptionItems(identity,session);
  const [expanded,setExpanded]=useState(false),[hovered,setHovered]=useState(false),[focused,setFocused]=useState(false),[held,setHeld]=useState<CaptionItem[]|null>(null),[offset,setOffset]=useState(0);
- const viewport=useRef<HTMLButtonElement>(null),track=useRef<HTMLSpanElement>(null),previousStart=useRef('');
- // Collapsing the reading panel can move the strip under the stationary
- // pointer. That synthetic enter must not undo an explicit return to live.
+ const viewport=useRef<HTMLButtonElement>(null),line=useRef<HTMLSpanElement>(null),track=useRef<HTMLSpanElement>(null),previousStart=useRef('');
+ // Hold on pointer movement, not synthetic enter when the expanded panel
+ // collapses under a stationary pointer on keyboard return to live.
  const resumeAt=useRef<{x:number;y:number}|null>(null);
  const renderAcks=useRef(new Set<string>()),report=useRef(reportRender);report.current=reportRender;
  const holding=expanded||hovered||focused,visible=holding&&held?held:items;
@@ -44,14 +45,14 @@ export function CaptionStrip({identity,session,reportRender}:{identity:string;se
   else if(held===null)setHeld(items);
  },[holding,held,items]);
  useLayoutEffect(()=>{
-  if(!viewport.current||!track.current||holding)return;
+  if(!line.current||!track.current||holding)return;
   const measure=()=>{
-   if(!viewport.current||!track.current)return;
-   const width=viewport.current.clientWidth,end=Math.max(0,track.current.scrollWidth-width),reset=previousStart.current!==start;
+   if(!line.current||!track.current)return;
+   const width=line.current.clientWidth,end=Math.max(0,track.current.scrollWidth-width),reset=previousStart.current!==start;
    previousStart.current=start;
    setOffset(old=>reset?end:followCaptionOffset(old,end,width));
   };
-  measure();const observer=new ResizeObserver(measure);observer.observe(viewport.current);observer.observe(track.current);
+  measure();const observer=new ResizeObserver(measure);observer.observe(line.current);observer.observe(track.current);
   return()=>observer.disconnect();
  },[items,holding,start]);
  useLayoutEffect(()=>{
@@ -74,22 +75,43 @@ export function CaptionStrip({identity,session,reportRender}:{identity:string;se
  },[identity,session?.captionRenderToken,session?.asrAttemptId,hasDisplayedCaption]);
  if(!hasCaption)return null;
  const hold=()=>setHeld(old=>old??items);
- function resume(event:React.MouseEvent<HTMLButtonElement>){
-  resumeAt.current=event.detail?{x:event.clientX,y:event.clientY}:null;
-  setExpanded(false);setHovered(false);setFocused(false);setHeld(null);previousStart.current='';viewport.current?.blur();}
- return <div className="recorder-caption" data-expanded={expanded} data-following={!holding}>
-  <button ref={viewport} className="recorder-caption-viewport" aria-label="查看当前识别字幕；点击展开或收起" aria-expanded={expanded}
-   onClick={()=>{hold();setExpanded(!expanded);}}
-   onPointerEnter={event=>{
+ function resume(event?:React.MouseEvent<HTMLButtonElement>){
+  resumeAt.current=event?.detail?{x:event.clientX,y:event.clientY}:null;
+  // Preserve the tab position on keyboard return without holding the old caption.
+  if(!event?.detail)viewport.current?.focus({preventScroll:true});
+  else viewport.current?.blur();
+  setExpanded(false);setHovered(false);setFocused(false);setHeld(null);previousStart.current='';
+ }
+ return <div className="recorder-caption" data-expanded={expanded} data-following={!holding} data-clipped={!expanded&&offset>0}
+  onKeyDown={event=>{
+   if(event.key==='Escape'&&holding){event.preventDefault();event.stopPropagation();resume();}
+  }}>
+  <button ref={viewport} className="recorder-caption-viewport" aria-label="查看当前识别字幕，点击展开或收起" aria-describedby="recorder-caption-text" aria-expanded={expanded}
+   onClick={event=>{if(expanded){resume(event);return;}hold();setExpanded(true);}}
+   onKeyDown={event=>{
+    const pane=line.current;
+    if(!expanded||!pane||pane.scrollHeight<=pane.clientHeight)return;
+    const steps:Record<string,number>={ArrowDown:24,ArrowUp:-24,PageDown:pane.clientHeight,PageUp:-pane.clientHeight,Home:-pane.scrollHeight,End:pane.scrollHeight};
+    const step=steps[event.key];
+    if(step){event.preventDefault();pane.scrollTop+=step;}
+   }}
+   onPointerMove={event=>{
+    if(hovered)return;
     const at=resumeAt.current;
     if(at&&Math.abs(event.clientX-at.x)<2&&Math.abs(event.clientY-at.y)<2)return;
     resumeAt.current=null;hold();setHovered(true);
    }} onPointerLeave={()=>{resumeAt.current=null;setHovered(false);}}
    onFocus={event=>{if(event.currentTarget.matches(':focus-visible')){hold();setFocused(true);}}} onBlur={()=>setFocused(false)}>
-   <span ref={track} className="recorder-caption-track" style={{transform:expanded?'none':`translateX(-${offset}px)`}}>
-    {shown.map(item=><Segment key={item.id} item={item}/>)}
+   <span ref={line} className="recorder-caption-line">
+    <span ref={track} id="recorder-caption-text" className="recorder-caption-track" style={{transform:expanded?'none':`translateX(-${offset}px)`}}>
+     {shown.map(item=><Segment key={item.id} item={item}/>)}
+    </span>
    </span>
+   <ChevronDownIcon className="recorder-caption-chevron" aria-hidden="true"/>
   </button>
-  {expanded&&<div className="recorder-caption-reading" aria-hidden={!newCaptions}>{newCaptions&&<><span>有新字幕 · 阅读位置已保留</span><button type="button" onClick={resume}>返回实时</button></>}</div>}
+  {expanded&&<div className="recorder-caption-reading" data-unread={newCaptions}>
+    <span role="status">{newCaptions?'有新字幕 · 阅读位置已保留':'已暂停跟随字幕'}</span>
+    <button type="button" onClick={resume} title="返回实时字幕 (Esc)"><ArrowDownIcon aria-hidden="true"/>返回实时</button>
+  </div>}
  </div>;
 }

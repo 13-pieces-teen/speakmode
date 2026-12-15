@@ -76,7 +76,7 @@ export const characterDiff=(source,current)=>({source:[{text:source,changed:fals
 export const Button='button',TextArea='textarea',Select={Root:'selectRoot',Trigger:'selectTrigger',Content:'selectContent',Item:'selectItem'};
 export const ModeBadge='modeBadge',ModeSelector='modeSelector',RecordText='recordText',CopyAction='copyAction';
 export const PersonalizationReference='personalizationReference',ConfirmedContextEditor='confirmedContextEditor',ConfirmationSummary='confirmationSummary',TermCorrectionPanel='termCorrectionPanel',CandidateComparison='candidateComparison';
-export const InfoCircledIcon='icon',ArrowLeftIcon='icon',ChevronDownIcon='icon',ChevronUpIcon='icon',Pencil2Icon='icon',ReaderIcon='icon',ResetIcon='icon',TrashIcon='icon';
+export const InfoCircledIcon='icon',ArrowLeftIcon='icon',ChevronDownIcon='icon',ChevronUpIcon='icon',ClockIcon='icon',TimerIcon='icon',Pencil2Icon='icon',ReaderIcon='icon',ResetIcon='icon',TrashIcon='icon';
 export const Fragment='fragment',element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
 `);
 const imports=new Map([

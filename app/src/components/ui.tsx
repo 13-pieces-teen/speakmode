@@ -16,7 +16,7 @@ export function ModeSelector({ value, onChange, compact = false, label = '选择
   const { modes, sessionAvailable } = useModes();
   const modeOptions = scenarioOptions(value,modes);
   return <RadioCards.Root className={`mode-selector${compact ? ' mode-selector--compact' : ''}`}
-    columns="1" gap="2" size="1" value={value} onValueChange={next => onChange(next as Mode)} aria-label={label}>
+    size="1" value={value} onValueChange={next => onChange(next as Mode)} aria-label={label}>
     {modeOptions.map(option => <RadioCards.Item className="mode-option" data-personal={isPersonalMode(option.id)} key={option.id} value={option.id} disabled={!sessionAvailable}>
       <span className="mode-option-icon"><ModeIcon mode={option.id} /></span>
       <span className="mode-option-copy"><strong>{option.name}</strong><span>{option.caption}</span></span>

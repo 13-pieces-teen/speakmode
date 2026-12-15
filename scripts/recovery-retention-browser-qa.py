@@ -25,7 +25,7 @@ _shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_shared)
 managed_preview, screenshot, write_new = _shared.managed_preview, _shared.screenshot, _shared.write_new
 RETAINED_ID, CURRENT_ID = "synthetic-retained", "synthetic-current"
-READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "personalization.get", "usage.today", "update.status"}
+READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "personalization.get", "usage.today", "usage.activity", "update.status"}
 
 
 def live(session_id, generation, state="failed", *, released=True):
@@ -88,6 +88,7 @@ BRIDGE = r"""
    if(name==='state.snapshot')return copy(data.snapshot);
    if(name==='audio.listDevices')return [];
    if(name==='personalization.get')return {version:0,enabled:false,globalHabits:'',profiles:[]};
+   if(name==='usage.activity')return {days:[]};
    if(name==='usage.today')return {...copy(data.snapshot.usage),date:new Date().toLocaleDateString('sv-SE')};
    if(name==='update.status')return {currentVersion:'0.0.0-demo',state:'idle'};
    if(name==='history.list')return {items:[],total:0,nextCursor:null};

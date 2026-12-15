@@ -564,6 +564,10 @@ async fn usage_totals_and_today_bootstrap_survive_restart_and_history_deletion()
     let chars = super::store::source_character_count(&source("usage-today").text());
     let totals = UsageTotals { count: 3, source_char_count: chars * 3, capture_duration_ms: 36_000 };
     let daily = DailyUsage { date: today.clone(), count: 2, source_char_count: chars * 2, capture_duration_ms: 24_000 };
+    let activity = UsageActivity { days: vec![
+        UsageActivityDay { date: yesterday.clone(), count: 1 },
+        UsageActivityDay { date: today.clone(), count: 2 },
+    ] };
     assert_eq!(usage_totals(&h.db).await, totals);
     assert_eq!(h.db.snapshot().usage, daily);
     let verify = h.file.connect();
@@ -588,6 +592,10 @@ async fn usage_totals_and_today_bootstrap_survive_restart_and_history_deletion()
     let deleted_reopened = DbClient::open_with_options(&h.file.0, options()).unwrap();
     assert_eq!(deleted_reopened.snapshot().usage, daily);
     assert_eq!(usage_totals(&deleted_reopened).await, totals);
+    match invoke(&deleted_reopened, DbCommand::UsageActivity, None).await.unwrap() {
+        DbValue::UsageActivity(value) => assert_eq!(value, activity),
+        other => panic!("expected local-day counts after deletion and restart, got {other:?}"),
+    }
     match invoke(&deleted_reopened, DbCommand::HistoryList { query: String::new(), cursor: 0, limit: 20 }, None).await.unwrap() {
         DbValue::HistoryPage(page) => assert_eq!(page.total, 0), other => panic!("{other:?}"),
     }

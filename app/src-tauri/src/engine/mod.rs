@@ -199,7 +199,7 @@ fn db_wire(value:DbValue)->Result<Value>{match value{
     DbValue::Snapshot(v)=>Ok(json!({"personalization":v.personalization,"revision":v.revision,"preferences":v.preferences,"providerConfig":v.provider_config,"modes":v.modes,"dictionary":v.dictionary,"usage":v.usage,"temporaryResult":v.temporary_result})),DbValue::Onboarding(v)=>wire(v),DbValue::Preferences(v)=>wire(v),DbValue::ProviderConfig(v)=>wire(v),
     DbValue::Modes(v)=>wire(v),DbValue::Dictionary(v)=>wire(v),DbValue::Correction(v)=>wire(v),DbValue::Mode(v)=>wire(v),DbValue::ModeSnapshot(v)=>wire(v),
     DbValue::Detail(v)=>wire(v),DbValue::Source(v)=>wire(v),DbValue::Output(v)=>wire(v),
-    DbValue::HistoryPage(v)=>wire(v),DbValue::Usage(v)=>wire(v),DbValue::UsageTotal(v)=>wire(v),DbValue::UsageEvent(v)=>wire(v),
+    DbValue::HistoryPage(v)=>wire(v),DbValue::Usage(v)=>wire(v),DbValue::UsageTotal(v)=>wire(v),DbValue::UsageActivity(v)=>wire(v),DbValue::UsageEvent(v)=>wire(v),
     DbValue::Delivery(v)=>wire(v),DbValue::Unit=>Ok(Value::Null),
     #[cfg(test)] DbValue::Count(v)=>wire(v),
 }}
@@ -374,7 +374,7 @@ impl AppHub {
     pub async fn command(self:&Arc<Self>,window:&str,request:CommandRequest)->Result<Value> {
         if window=="recording" && !matches!(request.name.as_str(),"state.snapshot"|"session.stop"|"session.cancel"|"session.selectMode"|"app.showMain"|"window.dismissRecorder"|"window.resizeRecorder"|"session.captionRendered"|"result.copy"|"recoverable.copy") {return Err(ApiError::new("forbidden","ipc","录音窗口只允许操作当前会话"));}
         if !matches!(window,"main"|"recording"){return Err(ApiError::new("forbidden","ipc","窗口无访问权限"));}
-        let mutation=!matches!(request.name.as_str(),"state.snapshot"|"preferences.get"|"mode.list"|"dictionary.list"|"provider.status"|"credential.status"|"audio.listDevices"|"history.list"|"history.get"|"usage.today"|"usage.total"|"personalization.get"|"personalization.stats"|"diagnostics.get"|"session.captionRendered");
+        let mutation=!matches!(request.name.as_str(),"state.snapshot"|"preferences.get"|"mode.list"|"dictionary.list"|"provider.status"|"credential.status"|"audio.listDevices"|"history.list"|"history.get"|"usage.today"|"usage.total"|"usage.activity"|"personalization.get"|"personalization.stats"|"diagnostics.get"|"session.captionRendered");
         if !mutation{
             // Track reads for update teardown without making device enumeration
             // or a statistics display unnecessarily block ordinary new dictation.
@@ -527,6 +527,7 @@ impl AppHub {
                 db_wire(result?)},
             "usage.today"=>db_wire(self.db_read(DbCommand::UsageToday{date:chrono::Local::now().format("%Y-%m-%d").to_string()}).await?),
             "usage.total"=>db_wire(self.db_read(DbCommand::UsageTotal).await?),
+            "usage.activity"=>db_wire(self.db_read(DbCommand::UsageActivity).await?),
             "history.rewrite"=>self.make_candidate(&p,false).await,
             "history.reviewRecovery"=>return self.review_recovery_candidate(&p).await,
             "rewrite.retry"=>self.retry_rewrite(&p).await,
@@ -616,7 +617,7 @@ impl AppHub {
             "app.quit"=>{self.native_action("quit",true)?;Ok(Value::Null)},
             _=>Err(ApiError::new("unknown_command","ipc","此操作未提供")),
         };
-        if result.is_ok() && !matches!(request.name.as_str(),"personalization.get"|"personalization.stats"|"personalization.compare"|"personalization.cancel"|"personalization.feedback"|"preferences.get"|"mode.list"|"dictionary.list"|"usage.today"|"usage.total"|"provider.status"|"audio.listDevices"|"history.list"|"history.get"|"credential.status"|"result.copy"|"recoverable.copy"|"mode.preview"|"mode.cancelPreview"|"history.cancelCandidate"|"shortcut.capture.begin"|"shortcut.capture.cancel"|"window.resizeRecorder"|"session.cancel"){self.changed();}
+        if result.is_ok() && !matches!(request.name.as_str(),"personalization.get"|"personalization.stats"|"personalization.compare"|"personalization.cancel"|"personalization.feedback"|"preferences.get"|"mode.list"|"dictionary.list"|"usage.today"|"usage.total"|"usage.activity"|"provider.status"|"audio.listDevices"|"history.list"|"history.get"|"credential.status"|"result.copy"|"recoverable.copy"|"mode.preview"|"mode.cancelPreview"|"history.cancelCandidate"|"shortcut.capture.begin"|"shortcut.capture.cancel"|"window.resizeRecorder"|"session.cancel"){self.changed();}
         result
     }
 

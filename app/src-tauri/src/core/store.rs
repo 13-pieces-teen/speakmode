@@ -757,6 +757,18 @@ impl Store {
         Ok(self.connection.query_row("SELECT COUNT(*),COALESCE(SUM(source_char_count),0),COALESCE(SUM(capture_duration_ms),0) FROM usage_events",[],|r|Ok(UsageTotals{count:r.get(0)?,source_char_count:r.get(1)?,capture_duration_ms:r.get(2)?}))?)
     }
 
+    /// Group by the local date captured at recording end, even if the time zone later changes.
+    pub fn usage_activity(&self) -> StoreResult<UsageActivity> {
+        let mut statement = self.connection.prepare(
+            "SELECT end_local_date, COUNT(*) FROM usage_events GROUP BY end_local_date ORDER BY end_local_date"
+        )?;
+        let days = statement.query_map([], |row| Ok(UsageActivityDay {
+            date: row.get(0)?,
+            count: row.get(1)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(UsageActivity { days })
+    }
+
     /// Only grants the database permission. Target/native readiness checks remain the caller's job.
     pub fn prepare_delivery(&mut self, attempt:DeliveryAttempt) -> StoreResult<DeliveryAttempt> {
         if attempt.state!=DeliveryState::Prepared || attempt.reason.is_some() { return Err(invalid("new delivery must be Prepared")); }
