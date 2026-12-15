@@ -2,11 +2,13 @@
 //! never on completion arrival. Partial revisions are for display only.
 use super::{CloudError, asr_endpoint};
 use crate::core::{DictionarySnapshot, ProviderConfig, SourceItem};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{display::Base64Display, engine::general_purpose::STANDARD};
+#[cfg(test)]
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashSet, VecDeque}, sync::Arc, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, HashMap, VecDeque}, sync::Arc, time::{Duration, Instant}};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig}};
 use tokio_util::sync::CancellationToken;
@@ -14,6 +16,7 @@ use uuid::Uuid;
 // Audio frames and session.finish are latency-sensitive small writes. Keep the
 // ordered frame/finish protocol while avoiding TCP's small-packet coalescing.
 pub(super) const DISABLE_NAGLE:bool=true;
+const MAX_FRAME_SAMPLES: usize = 1_600;
 
 #[derive(Debug)]
 pub enum AsrInput {
@@ -24,14 +27,14 @@ pub enum AsrInput {
 }
 
 #[derive(Default)]
-pub(super) struct AudioSequence { next:u64, padded_tail:bool, real_samples:u64 }
+pub(super) struct AudioSequence { next:u64, padded_tail:bool, pub(super) real_samples:u64 }
 impl AudioSequence {
     pub(super) fn frame(&mut self,sequence:u64,pcm:&[i16],padding:usize)->Result<(),CloudError> {
-        if pcm.is_empty() || pcm.len()>1600 {
+        if pcm.is_empty() || pcm.len()>MAX_FRAME_SAMPLES {
             return Err(CloudError::new("audio_frame_limit","asr","音频帧为空或超过100毫秒限制"));
         }
         if self.padded_tail || sequence!=self.next || padding>=pcm.len()
-            || (padding>0 && (pcm.len()!=1600 || pcm[pcm.len()-padding..].iter().any(|sample|*sample!=0))) {
+            || (padding>0 && (pcm.len()!=MAX_FRAME_SAMPLES || pcm[pcm.len()-padding..].iter().any(|sample|*sample!=0))) {
             return Err(CloudError::new("audio_incomplete","audio","音频帧顺序或尾帧无效，不能确认完整录音"));
         }
         let real_samples=self.real_samples+(pcm.len()-padding) as u64;
@@ -50,11 +53,40 @@ impl AudioSequence {
         Ok(())
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all="camelCase")]
 pub struct CaptionItem { pub id:String, pub text:String, pub revision:u64, #[serde(rename="final")] pub is_final:bool, pub capture_order:u64 }
 #[derive(Debug,Clone)]
 pub enum AsrProgress { Configured, Caption(Vec<CaptionItem>), SpeechStart, Diagnostics(AsrTelemetry) }
+
+/// A synchronous, in-process shortcut for the engine that already owns the last
+/// snapshot. A missing base or changed order falls back to a complete snapshot.
+/// External observers (including voice_lab) continue to receive full captions.
+pub(crate) struct CaptionPatch {
+    pub(crate) total: usize,
+    pub(crate) row: CaptionItem,
+}
+pub(crate) type PatchSink<'a> = Option<&'a (dyn Fn(CaptionPatch) -> bool + Sync)>;
+
+impl CaptionPatch {
+    pub(crate) fn apply(self, rows: &mut Vec<CaptionItem>) -> Option<usize> {
+        if self.total == rows.len() + 1 && self.row.revision == 1
+            && rows.last().is_none_or(|last| last.capture_order < self.row.capture_order)
+        {
+            rows.push(self.row);
+            return Some(rows.len() - 1);
+        }
+        if self.total != rows.len() { return None; }
+        // Task-streaming sentence IDs may have gaps while results are pending.
+        let index = rows.binary_search_by_key(&self.row.capture_order, |row| row.capture_order).ok()?;
+        let old = &rows[index];
+        if old.id != self.row.id || old.is_final || old.revision.checked_add(1) != Some(self.row.revision) {
+            return None;
+        }
+        rows[index] = self.row;
+        Some(index)
+    }
+}
 
 /// Counts describe client-side boundaries, never provider acknowledgement.
 #[derive(Debug,Clone,Copy,Default,PartialEq,Eq,Serialize)]
@@ -169,7 +201,7 @@ impl WireDiagnostics {
     pub(super) fn new(callback:Arc<dyn Fn(AsrProgress)+Send+Sync>)->Self { Self{metadata:AsrTelemetry::default(),callback} }
     pub(super) fn publish(&self) { (self.callback)(AsrProgress::Diagnostics(self.metadata.clone())); }
     fn event(&mut self,kind:AsrEventKind,value:Option<&Value>,assembler:&Assembler) {
-        let final_items=assembler.items.values().filter(|item|item.final_text.is_some()).count();
+        let final_items=assembler.stats.finalized;
         let item=value.and_then(|value|value["item_id"].as_str().or_else(||value.pointer("/item/id").and_then(Value::as_str)))
             .and_then(|id|assembler.items.get(id));
         let previous=item.and_then(|item|item.previous.as_deref()).and_then(|id|assembler.items.get(id));
@@ -192,21 +224,59 @@ impl Drop for WireDiagnostics {
     fn drop(&mut self) { self.metadata.terminated=true;self.publish(); }
 }
 
+/// Both streaming protocols revise only unfinished rows. Check the replacement
+/// before committing it, without rescanning every previous sentence on each event.
+#[derive(Default)]
+pub(super) struct CaptionStats {
+    chars: usize,
+    pub(super) finalized: usize,
+}
+impl CaptionStats {
+    pub(super) fn revise(&mut self, current: &mut String, text: &str, stash: &str, finalize: bool) -> Result<bool, CloudError> {
+        if text.len() + stash.len() > 240_000 {
+            return Err(CloudError::new("asr_limit","asr","识别段落超过容量限制"));
+        }
+        let changed = current.strip_prefix(text) != Some(stash);
+        if changed {
+            let chars = self.chars - current.chars().count() + text.chars().count() + stash.chars().count();
+            if chars > 80_000 {
+                return Err(CloudError::new("asr_limit","asr","识别字幕超过容量限制"));
+            }
+            *current = format!("{text}{stash}");
+            self.chars = chars;
+        }
+        if finalize { self.finalized += 1; }
+        Ok(changed || finalize)
+    }
+}
+
 #[derive(Default,Debug)]
 struct Item {
-    partial:String, final_text:Option<String>, revision:u64,
+    text:String, finalized:bool, revision:u64,
     previous:Option<String>, predecessor_known:bool,
     start_ms:Option<u64>, end_ms:Option<u64>, seen:u64,
 }
+impl Item {
+    fn caption(&self, attempt: &str, id: &str, capture_order: u64) -> CaptionItem {
+        CaptionItem {
+            id: format!("{attempt}:{id}"), text: self.text.clone(),
+            revision: self.revision, is_final: self.finalized, capture_order,
+        }
+    }
+}
 #[derive(Default)]
-pub struct Assembler { items:BTreeMap<String,Item>, counter:u64, finished:bool }
+pub struct Assembler {
+    items: BTreeMap<String, Item>,
+    stats: CaptionStats,
+    finished: bool,
+    // Indexed by immutable first-seen ordinal. Never consulted by finish().
+    display_positions: Vec<u64>,
+    // Only a completely verified predecessor chain can be extended in place.
+    // The last provisional row (timestamp order) is not a chain certificate.
+    display_chain_tail: Option<String>,
+}
 
 impl Assembler {
-    fn item(&mut self,id:&str)->&mut Item {
-        let seen=self.counter;
-        if !self.items.contains_key(id) { self.counter+=1; }
-        self.items.entry(id.to_owned()).or_insert_with(||Item {seen,..Default::default()})
-    }
     pub fn ingest(&mut self,event:&Value)->Result<bool,CloudError> {
         let kind=event["type"].as_str().ok_or_else(||CloudError::new("invalid_asr_event","asr","语音识别事件缺少类型"))?;
         if self.finished {
@@ -220,8 +290,12 @@ impl Assembler {
             "input_audio_buffer.speech_started" | "input_audio_buffer.speech_stopped" | "input_audio_buffer.committed" | "conversation.item.created" | "conversation.item.input_audio_transcription.text" | "conversation.item.input_audio_transcription.completed" => {
                 let id=event["item_id"].as_str().or_else(||event.pointer("/item/id").and_then(Value::as_str)).ok_or_else(||CloudError::new("missing_item_id","asr","语音事件缺少句子身份，保留已有字幕"))?;
                 if id.is_empty() || id.len()>128 || id.chars().any(char::is_control) {return Err(CloudError::new("invalid_item_id","asr","语音事件句子身份无效"));}
-                if !self.items.contains_key(id) && self.items.len()>=500 {return Err(CloudError::new("asr_limit","asr","单次识别分段过多，请结束后重新口述"));}
-                let item=self.item(id);
+                let seen = self.items.len() as u64;
+                if seen>=500 && !self.items.contains_key(id) {return Err(CloudError::new("asr_limit","asr","单次识别分段过多，请结束后重新口述"));}
+                let item=self.items.entry(id.to_owned()).or_insert_with(||Item {seen,..Default::default()});
+                // Order metadata can arrive after the last text revision.
+                // Re-evaluate the displayed sequence without revising the text.
+                let old_order = (item.predecessor_known, item.start_ms);
                 if event.get("previous_item_id").is_some() {
                     let previous=match &event["previous_item_id"] {
                         Value::Null=>None,
@@ -236,47 +310,109 @@ impl Assembler {
                     "input_audio_buffer.speech_started" => set_time(&mut item.start_ms,event.get("audio_start_ms"))?,
                     "input_audio_buffer.speech_stopped" => set_time(&mut item.end_ms,event.get("audio_end_ms"))?,
                     "conversation.item.input_audio_transcription.text" => {
-                        if item.final_text.is_none() {
+                        if !item.finalized {
                             let text=event["text"].as_str().ok_or_else(||CloudError::new("invalid_asr_event","asr","字幕事件内容无效"))?;
                             let stash=match event.get("stash") {None=>"",Some(Value::String(stash))=>stash.as_str(),_=>return Err(CloudError::new("invalid_asr_event","asr","字幕修订内容无效"))};
-                            if text.len()+stash.len()>240_000 { return Err(CloudError::new("asr_limit","asr","识别段落超过容量限制")); }
-                            let next=format!("{text}{stash}");
-                            if next!=item.partial {item.partial=next;item.revision+=1;changed=true;}
+                            changed = self.stats.revise(&mut item.text, text, stash, false)?;
+                            if changed { item.revision += 1; }
                         }
                     }
                     "conversation.item.input_audio_transcription.completed" => {
                         let text=event["transcript"].as_str().ok_or_else(||CloudError::new("invalid_final","asr","最终识别结果格式无效"))?;
-                        if let Some(old)=&item.final_text {
-                            if old!=text { return Err(CloudError::new("conflicting_final","asr","重复最终结果不一致，不能自动交付")); }
+                        if item.finalized {
+                            if item.text!=text { return Err(CloudError::new("conflicting_final","asr","重复最终结果不一致，不能自动交付")); }
                         } else {
-                            if text.len()>240_000 { return Err(CloudError::new("asr_limit","asr","识别段落超过容量限制")); }
-                            item.final_text=Some(text.to_owned()); item.revision+=1; changed=true;
+                            changed = self.stats.revise(&mut item.text, text, "", true)?;
+                            item.finalized = true;
+                            item.revision += 1;
                         }
                     }
                     _=>{}
                 }
+                let reordered = old_order != (item.predecessor_known, item.start_ms);
+                if item.seen == seen && item.predecessor_known && self.display_chain_tail.is_some()
+                    && item.previous == self.display_chain_tail && self.display_positions.len() == seen as usize
+                {
+                    // A fresh unique ID whose predecessor is the verified last
+                    // item can neither branch nor change the previous order.
+                    self.display_positions.push(seen);
+                    self.display_chain_tail = Some(id.to_owned());
+                } else if item.seen == seen || reordered {
+                    self.display_positions.clear();
+                    self.display_chain_tail = None;
+                }
+                changed |= item.revision > 0 && reordered;
             }
             _=>{}
         }
-        if self.items.values().map(|item|item.final_text.as_ref().unwrap_or(&item.partial).chars().count()).sum::<usize>()>80_000 {return Err(CloudError::new("asr_limit","asr","识别字幕超过容量限制"));}
         Ok(changed)
     }
-    pub fn captions(&self,attempt:&str)->Vec<CaptionItem> {
-        let mut rows=self.items.iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(_,i)| (i.start_ms.unwrap_or(u64::MAX), i.seen));
-        if self.items.values().all(|item|item.predecessor_known) {
-            let mut chained=Vec::new();let mut predecessor=None::<&str>;let mut seen=HashSet::new();
-            loop {
-                let next=self.items.iter().filter(|(id,item)|!seen.contains(id.as_str())&&item.previous.as_deref()==predecessor).collect::<Vec<_>>();
-                if next.len()!=1 {break;}
-                let (id,item)=next[0];seen.insert(id.as_str());chained.push((id,item));predecessor=Some(id);
-            }
-            if chained.len()==self.items.len() {rows=chained;}
+    // Index successors once. An ambiguous successor is reported only if
+    // reachable from the root, preserving the distinction from a broken chain.
+    fn chain(&self) -> Result<Vec<(&String, &Item)>, CloudError> {
+        let mut successors = HashMap::with_capacity(self.items.len());
+        for (id, item) in &self.items {
+            successors.entry(item.previous.as_deref())
+                .and_modify(|row| *row = None)
+                .or_insert(Some((id, item)));
         }
-        rows.into_iter().enumerate().map(|(n,(id,i))|CaptionItem {id:format!("{attempt}:{id}"),text:i.final_text.as_ref().unwrap_or(&i.partial).clone(),revision:i.revision,is_final:i.final_text.is_some(),capture_order:n as u64}).collect()
+        let mut ordered = Vec::with_capacity(self.items.len());
+        let mut predecessor = None;
+        while let Some(next) = successors.remove(&predecessor) {
+            let Some((id, item)) = next else {
+                return Err(CloudError::new("ambiguous_order","asr","识别段落顺序不唯一"));
+            };
+            ordered.push((id, item));
+            predecessor = Some(id.as_str());
+        }
+        if ordered.len() != self.items.len() {
+            return Err(CloudError::new("missing_predecessor","asr","识别缺段或顺序循环，保留已有字幕"));
+        }
+        Ok(ordered)
+    }
+
+    fn display_order(&self) -> (Vec<(&String, &Item)>, Option<&String>) {
+        if self.items.values().all(|item| item.predecessor_known) {
+            if let Ok(rows) = self.chain() {
+                let tail = rows.last().map(|(id, _)| *id);
+                return (rows, tail);
+            }
+        }
+        let mut rows = self.items.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(_,i)| (i.start_ms.unwrap_or(u64::MAX), i.seen));
+        (rows, None)
+    }
+    pub fn captions(&self,attempt:&str)->Vec<CaptionItem> {
+        self.display_order().0.into_iter().enumerate()
+            .map(|(n, (id, row))| row.caption(attempt, id, n as u64)).collect()
+    }
+    fn publish_captions(&mut self, attempt: &str, event: &Value, patches: PatchSink<'_>, callback: &dyn Fn(AsrProgress)) {
+        let Some(patch) = patches else {
+            return callback(AsrProgress::Caption(self.captions(attempt)));
+        };
+        // The index survives text revisions and proven tail appends. Late
+        // order changes invalidate it even if the event has no text.
+        if self.display_positions.len() == self.items.len() {
+            let id = event["item_id"].as_str().or_else(|| event.pointer("/item/id").and_then(Value::as_str));
+            if let Some((id, item)) = id.and_then(|id| self.items.get_key_value(id)) {
+                let row = item.caption(attempt, id, self.display_positions[item.seen as usize]);
+                if patch(CaptionPatch { total: self.items.len(), row }) { return; }
+            }
+        }
+        let mut positions = std::mem::take(&mut self.display_positions);
+        positions.resize(self.items.len(), 0);
+        let (order, tail) = self.display_order();
+        let tail = tail.cloned();
+        let rows = order.into_iter().enumerate().map(|(index, (id, item))| {
+            positions[item.seen as usize] = index as u64;
+            item.caption(attempt, id, index as u64)
+        }).collect();
+        self.display_positions = positions;
+        self.display_chain_tail = tail;
+        callback(AsrProgress::Caption(rows));
     }
     pub fn finish(&self,attempt:&str)->Result<Vec<SourceItem>,CloudError> {
-        if !self.finished || self.items.values().any(|i|i.final_text.is_none()) {
+        if !self.finished || self.items.values().any(|i|!i.finalized) {
             return Err(CloudError::new("asr_incomplete","asr","尚未收齐所有最终识别段落，可复制已有字幕"));
         }
         if self.items.is_empty() { return Ok(Vec::new()); }
@@ -287,7 +423,7 @@ impl Assembler {
             }
             if item.start_ms.zip(item.end_ms).is_some_and(|(start,end)|start>end) {return Err(CloudError::new("invalid_order","asr","识别段落时间范围无效"));}
         }
-        let mut ordered=Vec::new();
+        let mut ordered: Vec<_>;
         if self.items.values().all(|i|i.start_ms.is_some()) {
             ordered=self.items.iter().collect();
             ordered.sort_by_key(|(_,i)|i.start_ms.unwrap());
@@ -304,18 +440,23 @@ impl Assembler {
             ordered=self.items.iter().collect();
         } else {
             if self.items.values().any(|i|!i.predecessor_known) { return Err(CloudError::new("unknown_order","asr","缺少识别段落顺序，不能自动整理")); }
-            let mut predecessor=None::<String>;
-            let mut seen=HashSet::new();
-            loop {
-                let next=self.items.iter().filter(|(id,i)|!seen.contains(id.as_str()) && i.previous==predecessor).collect::<Vec<_>>();
-                if next.is_empty(){break;}
-                if next.len()!=1 {return Err(CloudError::new("ambiguous_order","asr","识别段落顺序不唯一"));}
-                let (id,item)=next[0]; seen.insert(id.as_str()); ordered.push((id,item)); predecessor=Some(id.clone());
+            ordered = self.chain()?;
+            // Some providers omit speech_started for individual items. A
+            // missing timestamp must not hide a contradiction between the
+            // remaining known starts and the explicit predecessor chain.
+            let mut previous_start = None;
+            for start in ordered.iter().filter_map(|(_, row)| row.start_ms) {
+                if previous_start == Some(start) {
+                    return Err(CloudError::new("ambiguous_order","asr","识别段落时间冲突"));
+                }
+                if previous_start.is_some_and(|previous| previous > start) {
+                    return Err(CloudError::new("conflicting_order","asr","识别时间与前序链不一致"));
+                }
+                previous_start = Some(start);
             }
-            if ordered.len()!=self.items.len() {return Err(CloudError::new("missing_predecessor","asr","识别缺段或顺序循环，保留已有字幕"));}
         }
         let rows=ordered.into_iter().enumerate().filter_map(|(n,(id,i))| {
-            let text=i.final_text.as_ref().unwrap();
+            let text=&i.text;
             (!text.trim().is_empty()).then(||SourceItem{id:format!("{attempt}:{id}"),provider_item_id:id.clone(),capture_order:n as u64,text:text.clone(),is_final:true,start_ms:i.start_ms,end_ms:i.end_ms})
         }).collect::<Vec<_>>();
         if rows.iter().map(|i|i.text.chars().count()).sum::<usize>()>80_000 { return Err(CloudError::new("asr_limit","asr","识别结果超过容量限制")); }
@@ -324,6 +465,32 @@ impl Assembler {
 }
 
 fn event(kind:&str)->Value { json!({"type":kind,"event_id":Uuid::new_v4().to_string()}) }
+
+/// Write the encoded chunks directly into serde_json's output instead of
+/// materializing the complete base64 string and copying it into a JSON value.
+pub(super) fn serialize_audio<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&Base64Display::new(bytes, &STANDARD))
+}
+
+fn append_audio(pcm: &[i16]) -> Result<String, CloudError> {
+    #[derive(Serialize)]
+    struct Append<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        event_id: Uuid,
+        #[serde(serialize_with = "serialize_audio")]
+        audio: &'a [u8],
+    }
+    // AudioSequence has already bounded each message to 100 ms at 16 kHz.
+    let mut bytes = [0; MAX_FRAME_SAMPLES * 2];
+    let audio = &mut bytes[..pcm.len() * 2];
+    for (sample, pair) in pcm.iter().zip(audio.chunks_exact_mut(2)) {
+        pair.copy_from_slice(&sample.to_le_bytes());
+    }
+    serde_json::to_string(&Append {
+        kind: "input_audio_buffer.append", event_id: Uuid::new_v4(), audio,
+    }).map_err(|_| CloudError::new("asr_send_failed", "asr", "语音数据编码失败"))
+}
 
 fn session_update(language:&str,dictionary:&DictionarySnapshot)->Result<Value,CloudError> {
     // Validate again at the adapter boundary, before opening a provider socket.
@@ -336,14 +503,18 @@ fn session_update(language:&str,dictionary:&DictionarySnapshot)->Result<Value,Cl
 }
 
 pub async fn run(config:ProviderConfig, secret:String, language:String, dictionary:DictionarySnapshot, attempt:String, audio:mpsc::Receiver<AsrInput>, cancel:CancellationToken, callback:Arc<dyn Fn(AsrProgress)+Send+Sync>)->Result<Vec<SourceItem>,CloudError> {
+    run_with_updates(config, secret, language, dictionary, attempt, audio, cancel, callback, None).await
+}
+
+pub(crate) async fn run_with_updates(config:ProviderConfig, secret:String, language:String, dictionary:DictionarySnapshot, attempt:String, audio:mpsc::Receiver<AsrInput>, cancel:CancellationToken, callback:Arc<dyn Fn(AsrProgress)+Send+Sync>, patches:PatchSink<'_>)->Result<Vec<SourceItem>,CloudError> {
     let url=asr_endpoint(&config)?;
     if super::models::validate_recognition(&config,&language)?.protocol==super::models::AsrProtocol::GoogleTranscription {
         return super::asr_google::run_at(config,secret,language,dictionary,attempt,audio,cancel,callback,url,Duration::from_secs(45)).await;
     }
     if super::models::validate_recognition(&config,&language)?.protocol==super::models::AsrProtocol::TaskStreaming {
-        return super::asr_task::run_at(config,secret,language,dictionary,attempt,audio,cancel,callback,url,Timeouts::default()).await;
+        return super::asr_task::run_at(config,secret,language,dictionary,attempt,audio,cancel,callback,url,Timeouts::default(),patches).await;
     }
-    run_at(config,secret,language,dictionary,attempt,audio,cancel,callback,url,Timeouts::default()).await
+    run_at(config,secret,language,dictionary,attempt,audio,cancel,callback,url,Timeouts::default(),patches).await
 }
 
 #[derive(Clone,Copy)]
@@ -351,7 +522,7 @@ pub(super) struct Timeouts { pub(super) establishment:Duration,pub(super) send:D
 impl Default for Timeouts {fn default()->Self {Self{establishment:Duration::from_secs(10),send:Duration::from_secs(5),finish:Duration::from_secs(15)}}}
 
 // Private transport seam: only run() can select a production URL; localhost injection lives in tests.
-async fn run_at(config:ProviderConfig, secret:String, language:String, dictionary:DictionarySnapshot, attempt:String, mut audio:mpsc::Receiver<AsrInput>, cancel:CancellationToken, callback:Arc<dyn Fn(AsrProgress)+Send+Sync>, url:String, timeouts:Timeouts)->Result<Vec<SourceItem>,CloudError> {
+async fn run_at(config:ProviderConfig, secret:String, language:String, dictionary:DictionarySnapshot, attempt:String, mut audio:mpsc::Receiver<AsrInput>, cancel:CancellationToken, callback:Arc<dyn Fn(AsrProgress)+Send+Sync>, url:String, timeouts:Timeouts, patches:PatchSink<'_>)->Result<Vec<SourceItem>,CloudError> {
     super::models::validate_recognition(&config,&language)?;
     let mut diagnostics=WireDiagnostics::new(Arc::clone(&callback));
     let update=session_update(&language,&dictionary)?;
@@ -398,7 +569,8 @@ async fn run_at(config:ProviderConfig, secret:String, language:String, dictionar
                         }
                         let changed=assembler.ingest(&value);
                         diagnostics.event(kind,Some(&value),&assembler);
-                        if changed? {callback(AsrProgress::Caption(assembler.captions(&attempt)));}
+                        if cancel.is_cancelled() { return Err(cancelled()); }
+                        if changed? { assembler.publish_captions(&attempt, &value, patches, callback.as_ref()); }
                         if assembler.finished {if cancel.is_cancelled(){return Err(cancelled());}return assembler.finish(&attempt);}
                     }
                     Message::Ping(data)=>{let send_deadline=if !configured||finishing {deadline.min(tokio::time::Instant::now()+timeouts.send)} else {tokio::time::Instant::now()+timeouts.send};send_message(&mut socket,Message::Pong(data),&cancel,send_deadline).await?;},
@@ -415,16 +587,15 @@ async fn run_at(config:ProviderConfig, secret:String, language:String, dictionar
                         frame_counts=Some((pcm.len()-padding,padding));
                         diagnostics.metadata.dequeued.add_frame(pcm.len()-padding,padding);diagnostics.publish();
                         audio_sequence.frame(sequence,&pcm,padding_samples)?;
-                        let bytes=pcm.into_iter().flat_map(i16::to_le_bytes).collect::<Vec<_>>();
-                        let mut value=event("input_audio_buffer.append");value["audio"]=json!(STANDARD.encode(bytes));value
+                        append_audio(&pcm)?
                     }
                     Some(AsrInput::Finish{next_sequence})=>{
                         diagnostics.metadata.finish_dequeued_at=Some(Instant::now());diagnostics.metadata.finish_expected_frames=Some(next_sequence);diagnostics.publish();
                         audio_sequence.finish(next_sequence)?;finishing=true;finish=true;
-                        finish_deadline=Some(tokio::time::Instant::now()+timeouts.finish);event("session.finish")},
+                        finish_deadline=Some(tokio::time::Instant::now()+timeouts.finish);event("session.finish").to_string()},
                     None=>return Err(CloudError::new("audio_disconnected","asr","采音队列未正常收尾")),
                 };
-                send_message(&mut socket,Message::Text(value.to_string()),&cancel,finish_deadline.unwrap_or(tokio::time::Instant::now()+timeouts.send).min(tokio::time::Instant::now()+timeouts.send)).await?;
+                send_message(&mut socket,Message::Text(value),&cancel,finish_deadline.unwrap_or(tokio::time::Instant::now()+timeouts.send).min(tokio::time::Instant::now()+timeouts.send)).await?;
                 if let Some((real,padding))=frame_counts {diagnostics.metadata.socket_written.add_frame(real,padding);diagnostics.metadata.last_frame_written_at=Some(Instant::now());}
                 if finish {diagnostics.metadata.finish_written_at=Some(Instant::now());}
                 diagnostics.publish();

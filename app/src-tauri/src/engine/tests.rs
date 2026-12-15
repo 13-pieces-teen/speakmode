@@ -2,6 +2,8 @@
 //! Fixtures install already-finished capture states; no Key lookup, cloud call,
 //! microphone capture, native clipboard mutation, or native input occurs here.
 use super::*;
+#[path="live_dictation_tests.rs"]
+mod live_dictation_tests;
 #[path="candidate_review_tests.rs"]
 mod candidate_review;
 use std::sync::Barrier;
@@ -90,6 +92,7 @@ pub(super) fn hub() -> Arc<AppHub> {
         }),
         db:DbClient::in_memory().unwrap(),db_command_workers:std::sync::atomic::AtomicUsize::new(0),settings_io:Mutex::new(()),shortcut_io:Mutex::new(()),
         subscribers: Mutex::new(HashMap::new()), publication: Mutex::new(()),
+        stop_context_changed: tokio::sync::Notify::new(),
         data_dir: test_data_directory(),
         hooks: Mutex::new(None), native_actions: Mutex::new(None), recorder_dismiss_control: Mutex::new(None), recorder_control: Mutex::new(None), stop_target_control: Mutex::new(None), native_io: Mutex::new(()),
         lifecycle_epoch: std::sync::atomic::AtomicU64::new(0), capture_available: AtomicBool::new(true),quitting:AtomicBool::new(false),shortcut_capture_available:AtomicBool::new(true),shortcut_focus_epoch:std::sync::atomic::AtomicU64::new(0),
@@ -109,7 +112,7 @@ pub(super) fn install(hub: &AppHub, id: &str, phase: SessionPhase, worker_releas
         id: id.into(), generation: 7, phase, prefs, original_config:config.clone(),config,processing_stage:None,mode, dictionary:hub.db.snapshot().dictionary,
         started_at: "2026-10-04T10:00:00+08:00".into(),started_intent:Instant::now()-Duration::from_secs(2),finished_intent:None,
         ended_at: Some("2026-10-04T10:00:12+08:00".into()), capture_duration_ms: 12_000, recording_limit_ms:RECORDING_LIMIT_MS, recording_limit_remaining_ms:None,
-        first_samples: true, provider_ready: true, level: 0.0, captions: vec![], error: None,
+        first_samples: true, provider_ready: true, level: 0.0, caption_dirty_from:0, retry_sent_samples:0, captions: vec![], error: None,
         stop: Arc::new(AtomicBool::new(false)), cancel: CancellationToken::new(), worker_released,
         processing_worker_released: true,db_pending:0,cancel_pending:false,
         source: None, output: None, recovery_candidate: None, pending: None, cache: None, cache_complete: false,
@@ -328,6 +331,89 @@ fn install_trace(h:&AppHub)->TraceHandle {
     h.diagnostics.attempt(Some(&trace),s.asr_attempt_id.as_deref().unwrap());s.diagnostic_trace=Some(trace.clone());trace
 }
 fn synthetic_caption()->CaptionItem{CaptionItem{id:"attempt-s:0".into(),text:"如果没确认，先不要发邀请。".into(),revision:2,is_final:true,capture_order:0}}
+
+#[test]
+fn caption_patches_require_a_live_attempt_and_exact_previous_revision() {
+    let h = hub();
+    install(&h, "s", SessionPhase::Recording, true);
+    let seen = events(&h);
+    let patch = |revision, text: &str| asr::CaptionPatch {
+        total: 1,
+        row: CaptionItem { id:"attempt-s:0".into(), text:text.into(), revision, is_final:revision == 3, capture_order:0 },
+    };
+    assert!(h.accept_caption_patch("s", 7, "attempt-s", patch(1, " ")));
+    assert!(view(&h).caption_render_token.is_none());
+    assert!(h.accept_caption_patch("s", 6, "attempt-s", patch(2, "旧代次")));
+    assert!(h.accept_caption_patch("s", 7, "stale", patch(2, "旧尝试")));
+    assert!(!h.accept_caption_patch("s", 7, "attempt-s", patch(3, "缺少修订")));
+    assert_eq!(view(&h).captions[0].text, " ");
+    assert!(h.accept_caption_patch("s", 7, "attempt-s", patch(2, "你好")));
+    let token = view(&h).caption_render_token.unwrap();
+    assert!(h.accept_caption_patch("s", 7, "attempt-s", patch(3, "你好。")));
+    assert!(!h.accept_caption_patch("s", 7, "attempt-s", patch(4, "迟到")));
+    assert_eq!(view(&h).caption_render_token.unwrap(), token);
+    assert_eq!(view(&h).partial, "你好。");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn progress_only_publishes_visible_changes_to_both_windows() {
+    let h = hub();
+    install(&h, "s", SessionPhase::Recording, true);
+    let main = events(&h);
+    let recording = Arc::new(Mutex::new(Vec::new()));
+    let sink = recording.clone();
+    let before = h.subscribe("recording", Arc::new(move |event| sink.lock().unwrap().push(event))).unwrap();
+    let seq = before["sequence"].as_u64().unwrap();
+    h.accept_asr_progress("s", 7, "attempt-s", AsrProgress::Caption(vec![synthetic_caption()]));
+    h.accept_asr_progress("s", 7, "attempt-s", AsrProgress::Caption(vec![synthetic_caption()]));
+    h.accept_asr_progress("s", 7, "attempt-s", AsrProgress::SpeechStart);
+    h.accept_asr_progress("s", 7, "attempt-s", AsrProgress::Diagnostics(Default::default()));
+    h.accept_asr_progress("s", 7, "older-attempt", AsrProgress::Caption(vec![]));
+    h.accept_asr_progress("s", 6, "attempt-s", AsrProgress::Caption(vec![]));
+    let mut updated = synthetic_caption();
+    updated.capture_order += 1;
+    h.accept_asr_progress("s", 7, "attempt-s", AsrProgress::Caption(vec![updated]));
+    for seen in [main, recording] {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!((seen[0].sequence, seen[1].sequence), (seq + 1, seq + 2));
+        assert_eq!(seen[0].payload["captionRenderToken"], seen[1].payload["captionRenderToken"]);
+        assert_eq!(seen[1].payload["captions"][0]["captureOrder"], 1);
+    }
+}
+
+#[test]
+fn recorder_controls_read_only_the_live_identity_and_phase() {
+    let h = hub();
+    assert!(h.recorder_control_snapshot().unwrap()["session"].is_null());
+    for phase in [SessionPhase::Recording, SessionPhase::FinalizingAsr, SessionPhase::Failed] {
+        install(&h, "s", phase, true);
+        {
+            let mut inner = h.inner.lock().unwrap();
+            let s = inner.active.as_mut().unwrap();
+            s.error = Some(ApiError::new("test", "test", "private message"));
+            s.captions.push(synthetic_caption());
+        }
+        let full = h.snapshot("recording").unwrap();
+        let controls = h.recorder_control_snapshot().unwrap();
+        assert_eq!(controls["session"].as_object().unwrap().len(), 5);
+        for key in ["sessionId", "generation", "state", "cancelPending", "errorCode"] {
+            assert_eq!(controls["session"][key], full["session"][key]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn shared_snapshot_keeps_old_version_stable_during_committed_updates() {
+    let h = hub();
+    let old = h.db.shared_snapshot();
+    assert!(Arc::ptr_eq(&old, &h.db.shared_snapshot()));
+    command(&h, "dictionary.import", json!({"terms":["SnapshotTest"], "expectedVersion":1, "requestId":"test-cow"})).await.unwrap();
+    assert_eq!(old.dictionary.version, 1);
+    assert_eq!(h.db.shared_snapshot().dictionary.version, 2);
+    assert_eq!(command(&h, "provider.status", json!({})).await.unwrap(), h.snapshot("main").unwrap()["provider"]);
+}
 
 #[test]
 fn microphone_level_survives_caption_and_session_snapshots_without_consuming_sequence(){
@@ -677,7 +763,7 @@ async fn rewrite_retry_configuration_failure_leaves_failed_source_usable() {
 #[tokio::test]
 async fn asr_retry_configuration_failure_does_not_advance_generation_or_attempt() {
     let h = hub(); install(&h, "s", SessionPhase::Incomplete, true);
-    { let mut i = h.inner.lock().unwrap(); let s = i.active.as_mut().unwrap(); s.cache = Some(vec![0; 1600]);
+    { let mut i = h.inner.lock().unwrap(); let s = i.active.as_mut().unwrap(); s.cache = Some(Arc::new(vec![0; 1600]));
       s.cache_complete = true; s.cache_created = Some(Instant::now()); }
     let before = view(&h); let mut p = identity("s"); p["failedAttemptId"] = json!("attempt-s");
     assert!(h.retry_asr(&p).await.is_err());
@@ -690,7 +776,7 @@ async fn asr_retry_configuration_failure_does_not_advance_generation_or_attempt(
 async fn incomplete_or_expired_audio_cache_cannot_start_an_asr_retry() {
     for (complete, age) in [(false, 0), (true, 1801)] {
         let h = hub(); install(&h, "s", SessionPhase::Incomplete, true);
-        { let mut i = h.inner.lock().unwrap(); let s = i.active.as_mut().unwrap(); s.cache = Some(vec![0; 1600]);
+        { let mut i = h.inner.lock().unwrap(); let s = i.active.as_mut().unwrap(); s.cache = Some(Arc::new(vec![0; 1600]));
           s.cache_complete = complete; s.cache_created = Some(Instant::now() - Duration::from_secs(age)); }
         let mut p = identity("s"); p["failedAttemptId"] = json!("attempt-s");
         assert_eq!(h.retry_asr(&p).await.unwrap_err().code, "asr_retry_unavailable");
@@ -1638,6 +1724,31 @@ fn delivery_stop_freezes_latest_caret_once_and_cuts_audio_before_inspection(){
     h.stop_with_capture(&identity("s"),||panic!("duplicate stop must not freeze a different caret")).unwrap();
     let i=h.inner.lock().unwrap();let s=i.active.as_ref().unwrap();
     assert_eq!(s.target,Some(final_target));assert!(!s.target_capture_pending);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn preview_does_not_wait_for_delivery_target_or_release_its_native_lease() {
+    let h=hub();
+    install(&h,"s",SessionPhase::Recording,true);
+    {
+        let mut i=h.inner.lock().unwrap();
+        let s=i.active.as_mut().unwrap();
+        s.prefs.delivery_mode=DeliveryMode::Preview;
+        s.prefs.app_writing.input_context_enabled=true;
+    }
+    let (id,generation)=h.begin_stop_target(&identity("s"),Instant::now()).unwrap().unwrap();
+    ready(&h,"s");
+    let worker=h.clone();
+    let delivery=tokio::task::spawn_blocking(move||worker.initial_delivery_with("s",7,
+        |_|panic!("preview must not validate an editor"),
+        |_,_,_,_|panic!("preview must not dispatch")));
+    let result=tokio::time::timeout(Duration::from_secs(1),delivery).await;
+    let held=!view(&h).worker_released;
+    h.resolve_stop_target(&id,generation,||None);
+    result.expect("preview cannot wait for the 4.3s native target budget").unwrap();
+    assert!(held);
+    assert!(view(&h).worker_released);
+    assert_eq!(h.db.query_count("SELECT COUNT(*) FROM delivery_attempts").unwrap(),0);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]

@@ -2,6 +2,25 @@ use super::*;
 use crate::cloud::rewrite::{ManualCandidate,ManualReviewIssue};
 
 #[test]
+fn budget_includes_separators_and_unicode_scalars_without_allocating_the_transcript() {
+    let (_,_,mut source)=fixture(&"字".repeat(798));
+    let mut tail=source.items[0].clone();
+    tail.text="🎙".into();
+    source.items.push(tail.clone());
+    assert_eq!(source.text(),format!("{}\n🎙","字".repeat(798)));
+    assert_eq!(source.text_char_count(),800);
+    assert_eq!(super::super::super::initial_wait_ms(&source),20_000);
+    tail.text.clear();
+    source.items.push(tail);
+    assert_eq!(source.text_char_count(),801);
+    assert_eq!(source.text_char_count(),source.text().chars().count());
+    assert_eq!(super::super::super::initial_wait_ms(&source),30_000);
+    source.items.clear();
+    assert_eq!(source.text_char_count(),0);
+    assert!(source.text().is_empty());
+}
+
+#[test]
 fn full_pipeline_budget_has_two_nominal_windows_and_keeps_one_shot_policy(){
     for (chars,one_shot,full) in [(0,20_000,40_000),(800,20_000,40_000),(801,30_000,60_000),
         (3000,30_000,60_000),(3001,60_000,120_000)] {

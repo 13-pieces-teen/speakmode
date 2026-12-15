@@ -2,6 +2,21 @@ import type {CaptionItem,LiveSession} from '../services/contracts';
 
 /** Merge a complete DTO snapshot without accepting stale revisions or changing final items. */
 export function mergeCaptions(previous:readonly CaptionItem[],incoming:readonly CaptionItem[]):CaptionItem[] {
+ // Most ASR updates revise the last item or append to a stable prefix.
+ // Preserve those objects and avoid hashing/sorting the accepted prefix. A
+ // mismatch may indicate late ordering or a partial snapshot, so fall back.
+ if(incoming.length===previous.length){
+  let next:CaptionItem[]|undefined;
+  let aligned=true;
+  for(let i=0;i<incoming.length;i++){
+   const old=previous[i],item=incoming[i];
+   if(item.id!==old.id||item.captureOrder!==old.captureOrder){aligned=false;break;}
+   if(old.final||item.revision<old.revision||(item.revision===old.revision&&!item.final))continue;
+   next??=previous.slice();
+   next[i]={...item};
+  }
+  if(aligned)return next??previous as CaptionItem[];
+ }
  const items=new Map(previous.map(item=>[item.id,item]));let changed=false;
  for(const item of incoming){
   const old=items.get(item.id);
@@ -32,6 +47,14 @@ export function captionSnapshot(session:LiveSession|null,previous:readonly Capti
 }
 
 export function hasNewFinal(previous:readonly CaptionItem[],next:readonly CaptionItem[]):boolean {
+ if(previous===next)return false;
+ let reordered=false;
+ for(let i=0;i<next.length;i++){
+  if(!next[i].final)continue;
+  if(previous[i]?.id!==next[i].id){reordered=true;break;}
+  if(!previous[i].final)return true;
+ }
+ if(!reordered)return false;
  const old=new Map(previous.map(item=>[item.id,item]));
  return next.some(item=>item.final&&!old.get(item.id)?.final);
 }
@@ -40,11 +63,20 @@ export function hasNewFinal(previous:readonly CaptionItem[],next:readonly Captio
 export function captionTail(items:readonly CaptionItem[],maxItems=8,maxChars=1200):CaptionItem[] {
  const result:CaptionItem[]=[];let remaining=maxChars;
  for(let i=items.length-1;i>=0&&result.length<maxItems&&remaining>0;i--){
-  const item=items[i],points=Array.from(item.text);
-  if(!points.length)continue;
-  const clipped=points.length>remaining;
-  result.unshift(clipped?{...item,text:'…'+points.slice(-remaining).join('')}:item);
-  remaining-=Math.min(points.length,remaining);
+  const item=items[i],text=item.text;
+  if(!text.length)continue;
+  // Walk backwards by Unicode scalar, never allocating a full transcript
+  // array just to paint the final few characters of a long segment.
+  let start=text.length;
+  while(start>0&&remaining>0){
+   const code=text.charCodeAt(--start);
+   if(code>=0xdc00&&code<=0xdfff&&start>0){
+    const previous=text.charCodeAt(start-1);
+    if(previous>=0xd800&&previous<=0xdbff)start--;
+   }
+   remaining--;
+  }
+  result.unshift(start?{...item,text:'…'+text.slice(start)}:item);
  }
  return result;
 }

@@ -1,4 +1,4 @@
-import {memo,useLayoutEffect,useRef,useState} from 'react';
+import {memo,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import type {CaptionItem,LiveSession} from '../services/contracts';
 import {captionSnapshot,captionTail,followCaptionOffset,hasNewFinal,mergeCaptions} from './captions';
 
@@ -28,14 +28,17 @@ export function CaptionStrip({identity,session,reportRender}:{identity:string;se
  const items=useCaptionItems(identity,session);
  const [expanded,setExpanded]=useState(false),[hovered,setHovered]=useState(false),[focused,setFocused]=useState(false),[held,setHeld]=useState<CaptionItem[]|null>(null),[offset,setOffset]=useState(0);
  const viewport=useRef<HTMLButtonElement>(null),track=useRef<HTMLSpanElement>(null),previousStart=useRef('');
+ // Collapsing the reading panel can move the strip under the stationary
+ // pointer. That synthetic enter must not undo an explicit return to live.
+ const resumeAt=useRef<{x:number;y:number}|null>(null);
  const renderAcks=useRef(new Set<string>()),report=useRef(reportRender);report.current=reportRender;
  const holding=expanded||hovered||focused,visible=holding&&held?held:items;
- const hasCaption=items.some(item=>item.text);
- const shown=expanded?visible:captionTail(visible);
- const hasDisplayedCaption=shown.some(item=>item.text.trim());
+ const hasCaption=useMemo(()=>items.some(item=>item.text),[items]);
+ const shown=useMemo(()=>expanded?visible:captionTail(visible),[expanded,visible]);
+ const hasDisplayedCaption=useMemo(()=>shown.some(item=>item.text.trim()),[shown]);
  const start=shown.length?`${shown[0].id}:${shown[0].text.startsWith('…')?shown[0].text.length:0}`:'';
  const newCaptions=holding&&held!==null&&held!==items;
- useLayoutEffect(()=>{setExpanded(false);setHovered(false);setFocused(false);setHeld(null);setOffset(0);previousStart.current='';renderAcks.current.clear();},[identity]);
+ useLayoutEffect(()=>{setExpanded(false);setHovered(false);setFocused(false);setHeld(null);setOffset(0);previousStart.current='';resumeAt.current=null;renderAcks.current.clear();},[identity]);
  useLayoutEffect(()=>{
   if(!holding)setHeld(null);
   else if(held===null)setHeld(items);
@@ -71,11 +74,17 @@ export function CaptionStrip({identity,session,reportRender}:{identity:string;se
  },[identity,session?.captionRenderToken,session?.asrAttemptId,hasDisplayedCaption]);
  if(!hasCaption)return null;
  const hold=()=>setHeld(old=>old??items);
- function resume(){setExpanded(false);setHovered(false);setFocused(false);setHeld(null);previousStart.current='';viewport.current?.blur();}
+ function resume(event:React.MouseEvent<HTMLButtonElement>){
+  resumeAt.current=event.detail?{x:event.clientX,y:event.clientY}:null;
+  setExpanded(false);setHovered(false);setFocused(false);setHeld(null);previousStart.current='';viewport.current?.blur();}
  return <div className="recorder-caption" data-expanded={expanded} data-following={!holding}>
   <button ref={viewport} className="recorder-caption-viewport" aria-label="查看当前识别字幕；点击展开或收起" aria-expanded={expanded}
    onClick={()=>{hold();setExpanded(!expanded);}}
-   onPointerEnter={()=>{hold();setHovered(true);}} onPointerLeave={()=>setHovered(false)}
+   onPointerEnter={event=>{
+    const at=resumeAt.current;
+    if(at&&Math.abs(event.clientX-at.x)<2&&Math.abs(event.clientY-at.y)<2)return;
+    resumeAt.current=null;hold();setHovered(true);
+   }} onPointerLeave={()=>{resumeAt.current=null;setHovered(false);}}
    onFocus={event=>{if(event.currentTarget.matches(':focus-visible')){hold();setFocused(true);}}} onBlur={()=>setFocused(false)}>
    <span ref={track} className="recorder-caption-track" style={{transform:expanded?'none':`translateX(-${offset}px)`}}>
     {shown.map(item=><Segment key={item.id} item={item}/>)}

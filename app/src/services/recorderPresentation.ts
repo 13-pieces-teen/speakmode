@@ -19,6 +19,9 @@ export function recorderPresentation(session:LiveSession|null,captionsEnabled=fa
  const phase=(session?.state??'idle').toLowerCase();
  const view:RecorderPresentation={state:'idle',label:'等待开始',message:'',waveform:false,canStop:false,close:null,primary:null,showResult:false,showCaptions:false};
  if(!session)return view;
+ // The worker can still report recording while the database releases a
+ // cancelled session. Only dismissal is valid during this interval.
+ if(session.cancelPending)return {...view,state:'processing',label:'正在取消',close:'dismiss'};
  const starting=phase==='starting',recording=phase==='recording';
  const processing=['finalizingasr','finalizing_asr','rewriting','delivering'].includes(phase);
  if(starting||recording||processing){
@@ -26,9 +29,18 @@ export function recorderPresentation(session:LiveSession|null,captionsEnabled=fa
   // as soon as real samples arrive, including while the provider connects.
   const listening=(starting||recording)&&session.captureReady===true;
   const stages:Record<string,string>={generation:'正在整理',review:'正在核对内容',repair:'正在修整表达',finalReview:'正在核对成稿',recoveryGeneration:'正在重新整理',recoveryReview:'正在核对重试结果',recoveryRepair:'正在修整重试结果',recoveryFinalReview:'正在核对最终成稿'};
-  const copySource=processing&&session.canCopyRecovery===true;
+  const copySource=processing&&phase!=='delivering'&&session.canCopyRecovery===true;
+  const replay=phase==='finalizingasr'?session.retryAudioProgress:undefined;
+  if(replay&&replay.totalMs>0){
+   const complete=replay.sentMs>=replay.totalMs;
+   return {...view,state:'processing',close:'cancel',showCaptions:captionsEnabled,
+    label:!session.providerReady?'正在连接识别服务':complete?'等待识别结果':'正在重试识别',
+    message:complete?'录音已发送，正在等待识别结果。':'录音会按原时长发送，完成后可手动复制。',
+    primary:copySource?'copyRecovery':null,showResult:copySource};
+  }
+  const limit=session.recordingLimitRemainingMs===0?'已到录音时长上限，正在完成已录内容。':'';
   return {...view,state:starting||recording?'listening':'processing',label:listening?'正在聆听':starting||recording?'准备录音':phase==='rewriting'?(stages[session.processingStage??'']??'正在整理'):phase==='delivering'?'正在填入':'正在完成识别',
-   message:session.recordingLimitRemainingMs===0?'已到录音时长上限，正在完成已录内容；完成后请查看结果。':'',
+   message:limit+(copySource?'复制后本次不会自动输入，整理将继续。':limit?'完成后请查看结果。':''),
    waveform:listening,canStop:starting||recording,close:phase==='delivering'?null:'cancel',
    primary:copySource?'copyRecovery':null,showResult:copySource,
    showCaptions:(captionsEnabled||!!session.onboardingLesson)&&!session.rewriteFallback&&!starting};

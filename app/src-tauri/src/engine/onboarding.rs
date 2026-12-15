@@ -83,7 +83,7 @@ impl AppHub {
                     let s = i.active.as_ref().filter(|s|s.id == id && s.generation == generation)
                         .ok_or_else(||ApiError::new("stale_session", "onboarding", "练习已变化，请核对当前结果"))?;
                     s.onboarding_lesson.filter(|lesson|next.step.lesson() == Some(*lesson)
-                        && s.phase == SessionPhase::Ready && !s.busy() && s.view().worker_released
+                        && s.phase == SessionPhase::Ready && !s.busy() && s.resources_released()
                         && s.first_samples && s.prefs.delivery_mode == DeliveryMode::Preview)
                         .ok_or_else(||ApiError::new("practice_required", "onboarding", "请先完成当前场景的一次真实口述"))?
                 };

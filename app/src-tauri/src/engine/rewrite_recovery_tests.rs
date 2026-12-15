@@ -28,11 +28,12 @@ async fn failed_reviewable_pipeline(h:&Arc<AppHub>,primary_timeout:bool,recovery
         rewrite::rewrite_with_client_optional_context(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
             "synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&primary_endpoint,execution,context.as_ref()).await
     },move|config,mode,input,cancel,execution,context|async move {
+        assert_eq!(context.resumes_review(), primary_timeout);
         // Exercise a real review timeout without sleeping for the production
         // recovery budget. Observers and draft ownership remain unchanged.
         let execution=if recovery_review_timeout {execution.recovery(tokio::time::Instant::now()+Duration::from_millis(800))}else{execution};
-        rewrite::minimum_pipeline::run_until_with_writing_context(&reqwest::Client::builder().no_proxy().build().unwrap(),
-            &config,"synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&recovery_endpoint,execution,&context).await
+        rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),
+            &config,"synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&recovery_endpoint,execution,context).await
     },RewriteWaitPolicy{deadline:Duration::from_millis(if primary_timeout{1600}else{3000})},|_,_,_|panic!("unreviewed draft cannot be delivered")).await;
     drop(processing);
     assert_unfinished(h);assert_eq!(h.db.get_result("s").unwrap().source,frozen);
@@ -131,6 +132,104 @@ async fn permanent_failures_inside_correction_never_start_a_second_session_attem
 }
 
 #[tokio::test]
+async fn interrupted_review_resumes_the_same_bound_draft_without_regenerating_or_pasting_unchecked_text() {
+    use rewrite::execution::{RequestStage,RequestOutcome};
+    for (corrected,accept) in [(false,true),(true,true),(false,false),(true,false)] {
+        let h=hub();
+        install(&h,"s",SessionPhase::FinalizingAsr,true);
+        install_trace(&h);
+        h.inner.lock().unwrap().active.as_mut().unwrap().config.region=Some("beijing".into());
+        let mut frozen=source("s");
+        frozen.items.truncate(1);
+        frozen.items[0].text="嗯，预算3500元，如果测试通过再上线。".into();
+        h.checkpoint("s",7,frozen.clone()).unwrap();
+        let expected="预算3500元，如果测试通过再上线。";
+        let mut replies=Vec::new();
+        if corrected {replies.push(Reply::draft("预算3500元，直接上线。"));}
+        replies.push(Reply::draft(expected));
+        replies.push(if accept {Reply::new("temporary failure").http_status(503)} else {Reply::disconnected()});
+        let primary=Server::new(replies).await;
+        let recovery=Server::new(vec![if accept {Reply::new(ACCEPT)} else {Reply::new(uncertain_review())}]).await;
+        let first=primary.endpoint.clone();
+        let second=recovery.endpoint.clone();
+        let delivered=std::sync::atomic::AtomicUsize::new(0);
+        h.finish_rewrite_with_recovery_policy("s".into(),7,
+            move|config,mode,input,cancel,execution,context|async move {
+                rewrite::rewrite_with_client_optional_context(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
+                    "synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&first,execution,context.as_ref()).await
+            },
+            move|config,mode,input,cancel,execution,plan|async move {
+                assert!(plan.resumes_review());
+                rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
+                    "synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&second,execution,plan).await
+            },None::<RewriteWaitPolicy>,|_,_,_|{delivered.fetch_add(1,Ordering::SeqCst);}).await;
+
+        assert_eq!(primary.count(),if corrected {3} else {2});
+        assert_eq!(recovery.count(),1);
+        assert_eq!(primary.request_body(primary.count()-1),recovery.request_body(0));
+        let diagnostics=h.diagnostics.snapshot().unwrap();
+        let trace=diagnostics.traces[0].rewrite.as_ref().unwrap();
+        assert_eq!(trace.requests.len(),primary.count()+1);
+        assert_eq!(trace.requests.last().unwrap().stage,RequestStage::Review);
+        assert_eq!(trace.requests[primary.count()-1].outcome,Some(RequestOutcome::Failed));
+        assert_eq!(trace.automatic_recovery.as_ref().unwrap().validated,accept);
+        let saved=h.db.get_result("s").unwrap();
+        assert_eq!(saved.source,frozen);
+        assert_eq!(delivered.load(Ordering::SeqCst),usize::from(accept));
+        if accept {
+            assert_eq!(saved.output.unwrap().text(),expected);
+            assert_eq!(h.db.query_count("SELECT COUNT(*) FROM outputs").unwrap(),1);
+            assert!(view(&h).recovery_candidate_id.is_none());
+        } else {
+            assert_unfinished(&h);
+            assert!(view(&h).recovery_candidate_id.is_some());
+            assert!(saved.output.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_resumed_review_leaves_no_copyable_draft_or_input_permit() {
+    let h=hub();
+    install(&h,"s",SessionPhase::FinalizingAsr,true);
+    install_trace(&h);
+    h.inner.lock().unwrap().active.as_mut().unwrap().config.region=Some("beijing".into());
+    let mut frozen=source("s");
+    frozen.items.truncate(1);
+    frozen.items[0].text="嗯，预算3500元，先不要发送。".into();
+    h.checkpoint("s",7,frozen).unwrap();
+    let processing=h.processing_lease("s",7);
+    let server=Server::new(vec![Reply::draft(REVIEWABLE_DRAFT),
+        Reply::new("busy").http_status(503),Reply::new(ACCEPT).after(4000)]).await;
+    let first=server.endpoint.clone();
+    let second=server.endpoint.clone();
+    let worker=h.clone();
+    let task=tokio::spawn(async move {
+        worker.finish_rewrite_with_recovery_policy("s".into(),7,
+            move|config,mode,input,cancel,execution,context|async move {
+                rewrite::rewrite_with_client_optional_context(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
+                    "synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&first,execution,context.as_ref()).await
+            },
+            move|config,mode,input,cancel,execution,plan|async move {
+                assert!(plan.resumes_review());
+                rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
+                    "synthetic-key",&mode,&input,&DictionarySnapshot::default(),cancel,&second,execution,plan).await
+            },None::<RewriteWaitPolicy>,|_,_,_|panic!("cancelled recovery cannot dispatch")).await;
+    });
+    wait_until(||server.count()==3).await;
+    assert_eq!(view(&h).processing_stage,Some("recoveryReview"));
+    h.cancel_session_async(&identity("s")).await.unwrap();
+    task.await.unwrap();
+    drop(processing);
+    let session=view(&h);
+    assert_eq!(session.state,SessionPhase::Cancelled);
+    assert!(session.recovery_candidate_id.is_none());
+    assert_eq!(h.db.query_count("SELECT COUNT(*) FROM outputs").unwrap(),0);
+    assert_eq!(h.db.query_count("SELECT COUNT(*) FROM delivery_attempts").unwrap(),0);
+    assert_eq!(usage_count(&h),0);
+}
+
+#[tokio::test]
 async fn primary_and_recovery_http_requests_keep_separate_diagnostic_receipts() {
     let h=hub();install(&h,"s",SessionPhase::FinalizingAsr,true);install_trace(&h);
     h.inner.lock().unwrap().active.as_mut().unwrap().config.region=Some("beijing".into());
@@ -142,8 +241,8 @@ async fn primary_and_recovery_http_requests_keep_separate_diagnostic_receipts() 
         rewrite::rewrite_with_client_optional_context(&reqwest::Client::builder().no_proxy().build().unwrap(),&config,
             "synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&primary_endpoint,execution,context.as_ref()).await
     },move|config,mode,input,cancel,execution,context|async move {
-        rewrite::minimum_pipeline::run_until_with_writing_context(&reqwest::Client::builder().no_proxy().build().unwrap(),
-            &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&recovery_endpoint,execution,&context).await
+        rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),
+            &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&recovery_endpoint,execution,context).await
     },None::<RewriteWaitPolicy>,|_,_,_|{}).await;
     assert_eq!(server.count(),4);
     let diagnostics=h.diagnostics.snapshot().unwrap();let rewrite=diagnostics.traces[0].rewrite.as_ref().unwrap();
@@ -196,10 +295,12 @@ async fn primary_failure_runs_complete_automatic_recovery_before_single_commit_a
         },move|config,mode,input,cancel,execution,context|async move {
             assert_eq!(worker.db.query_count("SELECT COUNT(*) FROM outputs").unwrap(),0);
             assert_eq!(mode,recovery_selection);
-            assert_eq!(context.scene,AppWritingScene::General);assert!(context.input.is_none()&&context.personalization.is_none());
+            assert!(!context.resumes_review());
+            assert_eq!(context.context.scene,AppWritingScene::General);
+            assert!(context.context.input.is_none()&&context.context.personalization.is_none());
             assert!(!cancel.is_cancelled());assert!(execution.deadline>tokio::time::Instant::now()+Duration::from_secs(59));
-            rewrite::minimum_pipeline::run_until_with_writing_context(&reqwest::Client::builder().no_proxy().build().unwrap(),
-                &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&endpoint,execution,&context).await
+            rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),
+                &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&endpoint,execution,context).await
         },RewriteWaitPolicy{deadline:Duration::from_millis(40)},move|_,_,_|{receipt.fetch_add(1,Ordering::SeqCst);}).await;
         let saved=h.db.get_result("s").unwrap();let output=saved.output.unwrap();
         assert_eq!(saved.source,frozen);assert_eq!(output.text(),expected);
@@ -223,8 +324,8 @@ async fn recovery_rejection_never_commits_unsafe_draft_or_retries_again() {
     h.finish_rewrite_with_recovery_policy("s".into(),7,|_,_,_,_,_,_|async {
         Err(CloudError::new("invalid_response","rewrite","synthetic failure"))
     },move|config,mode,input,cancel,execution,context|async move {
-        rewrite::minimum_pipeline::run_until_with_writing_context(&reqwest::Client::builder().no_proxy().build().unwrap(),
-            &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&endpoint,execution,&context).await
+        rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),
+            &config,"synthetic-secret",&mode,&input,&DictionarySnapshot::default(),cancel,&endpoint,execution,context).await
     },None::<RewriteWaitPolicy>,|_,_,_|{}).await;
     assert_unfinished(&h);
     assert_eq!(server.count(),1);
@@ -348,8 +449,8 @@ async fn explicit_retry_can_finish_automatic_recovery_without_renewing_input_per
         h.finish_rewrite_with_recovery_policy("s".into(),7,|_,_,_,_,_,_|async {
             Err(CloudError::new("rewrite_timeout","rewrite","synthetic retry failure"))
         },move|config,mode,source,cancel,execution,context|async move {
-            rewrite::minimum_pipeline::run_until_with_writing_context(&reqwest::Client::builder().no_proxy().build().unwrap(),
-                &config,"synthetic",&mode,&source,&DictionarySnapshot::default(),cancel,&endpoint,execution,&context).await
+            rewrite::automatic_recovery_with_client(&reqwest::Client::builder().no_proxy().build().unwrap(),
+                &config,"synthetic",&mode,&source,&DictionarySnapshot::default(),cancel,&endpoint,execution,context).await
         },None::<RewriteWaitPolicy>,|h,id,generation|h.initial_delivery_with(id,generation,
             |_|panic!("retry cannot validate an input target"),|_,_,_,_|panic!("retry cannot inject input"))).await;
         let output=h.db.get_result("s").unwrap().output.unwrap();

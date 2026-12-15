@@ -1,6 +1,6 @@
 # SpeakMode 开发指南
 
-当前桌面源码版本为 **0.2.49**，前端 package 版本为 **0.4.35**。中文数字和跨识别分片的处理见 [0.2.49 发布说明](releases/v0.2.49.md)。应用内更新见 [0.2.48 发布说明](releases/v0.2.48.md)。自动整理的时间预算、失败提示和候选核对入口见 [0.2.47 发布说明](releases/v0.2.47.md)。快捷键行为见[快速双按取消](experiments/hotkey-quick-cancel-2026-11-15.md)和[短按唤起](experiments/hotkey-short-press-2026-11-15.md)。
+当前桌面源码版本为 **0.2.50**，前端 package 版本为 **0.4.35**。长语音字幕、弱网恢复和中文事实校验见 [0.2.50 发布说明](releases/v0.2.50.md)。中文数字和跨识别分片的处理见 [0.2.49 发布说明](releases/v0.2.49.md)。应用内更新见 [0.2.48 发布说明](releases/v0.2.48.md)。自动整理的时间预算、失败提示和候选核对入口见 [0.2.47 发布说明](releases/v0.2.47.md)。快捷键行为见[快速双按取消](experiments/hotkey-quick-cancel-2026-11-15.md)和[短按唤起](experiments/hotkey-short-press-2026-11-15.md)。
 
 F8 等普通触发键按下即响应，单独修饰键仍按完整手势处理；所有快捷键共用的开始/结束及 500ms 快速连按取消规则保留。[0.2.43 快捷键切换记录](experiments/hotkey-toggle-2026-11-14.md)中的释放时序仅用于历史对照。
 
@@ -18,7 +18,7 @@ F8 等普通触发键按下即响应，单独修饰键仍按完整手势处理�
 ## 本地运行
 
 ```powershell
-git clone --branch fix/dictation-reliability-20261028 --single-branch https://github.com/13-pieces-teen/speakmode.git
+git clone https://github.com/13-pieces-teen/speakmode.git
 cd speakmode/app
 npm ci
 npm run check
@@ -34,25 +34,24 @@ npm run tauri -- dev --target x86_64-pc-windows-msvc
 
 ## 检查与打包
 
-在 `app/` 检查前端：
+从仓库根目录运行前端类型检查、全部 `scripts/*-check.mjs` 合成测试与生产构建。
 
 ```powershell
-npm run check
-npm run build
+npm --prefix app run check
+npm --prefix app test
+npm --prefix app run build
 ```
 
-从仓库根目录运行前端合成 helper：
+构建后可运行 Python 工具测试与隔离浏览器检查。后者需要 Python Playwright 和 Microsoft Edge，会从本地 `app/dist/` 加载资源，检查首页与录音浮层的首次加载、页面导航、字体回退和键盘操作。
 
 ```powershell
-node scripts/caption-helper-check.mjs
-node scripts/waveform-helper-check.mjs
-node scripts/live-level-check.mjs
-node scripts/delivery-feedback-helper-check.mjs
-node scripts/dictionary-helper-check.mjs
-node scripts/restore-selection-helper-check.mjs
-node scripts/correction-selection-helper-check.mjs
-node scripts/term-correction-component-check.mjs
+python -X utf8 -m unittest discover -s scripts -p 'test_*.py'
+python -X utf8 scripts/window-loading-browser-qa.py
 ```
+
+项目随附已生成的界面字体子集。更新常用文案后可按[性能优化与验证记录](experiments/optimization-2026-12-15.md)重新生成。日常构建不依赖字体工具。
+
+实时字幕、弱网重试、中文数值校验和历史检索对照见[实时听写优化报告](experiments/live-dictation-2026-12-15.md)。中文钟点校验及恢复面板的独立浏览器回归步骤见[语音输入与失败恢复优化](experiments/dictation-recovery-2026-12-15.md)。
 
 从仓库根目录运行 Windows 桌面检查、库测试和安装包构建：
 

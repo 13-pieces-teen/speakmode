@@ -62,7 +62,7 @@ fn recording_and_recovery_keep_provider_snapshot_when_preferences_change() {
         let mut inner=h.inner.lock().unwrap();let session=inner.active.as_mut().unwrap();
         assert_eq!(session.id,id);assert_eq!(session.generation,generation);assert_eq!(session.config,original);
         session.phase=SessionPhase::Incomplete;session.processing_worker_released=true;
-        session.cache=Some(vec![1;1600]);session.cache_complete=true;session.cache_created=Some(Instant::now());
+        session.cache=Some(Arc::new(vec![1;1600]));session.cache_complete=true;session.cache_created=Some(Instant::now());
         inner.park_retryable_failure(&h.db);
         assert_eq!(inner.recoveries.first().unwrap().config,original);
     }

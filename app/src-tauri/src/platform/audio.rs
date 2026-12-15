@@ -133,6 +133,22 @@ impl CaptureSummary {
 enum Control { Stop, Cancel }
 struct RawChunk { samples: Vec<f32>, accepted_at: Instant }
 
+enum CaptureWake { Control(Control), Samples(RawChunk), Disconnected, CheckSupply }
+
+fn wait_for_capture(control: &Receiver<Control>, raw: &Receiver<RawChunk>, interval: Duration) -> CaptureWake {
+    // A stop must wake the worker even when the device stops calling back.
+    // If both queues are ready, leave the accepted tail for the post-drop drain.
+    // Callback faults set an atomic, so retain the bounded liveness check.
+    crossbeam_channel::select_biased! {
+        recv(control) -> command => CaptureWake::Control(command.unwrap_or(Control::Cancel)),
+        recv(raw) -> chunk => match chunk {
+            Ok(chunk) => CaptureWake::Samples(chunk),
+            Err(_) => CaptureWake::Disconnected,
+        },
+        default(interval) => CaptureWake::CheckSupply,
+    }
+}
+
 /// The audio callback borrows from a fixed pool instead of allocating one Vec
 /// per hardware callback. Pool and channel allocation happen before play().
 /// Callback operations remain nonblocking; an exhausted pool fails capture
@@ -323,19 +339,15 @@ fn capture_worker(device_id: Option<String>, conditioning_mode: ConditioningMode
     let mut level_at = Instant::now() - Duration::from_secs(1);
     loop {
         if cancellation.load(Ordering::SeqCst) { cancelled = true; break; }
-        match control.try_recv() {
-            Ok(Control::Cancel) => { cancelled = true; break; },
-            Ok(Control::Stop) => break,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => { cancelled = true; break; },
-            Err(crossbeam_channel::TryRecvError::Empty) => {},
-        }
         let code = fault.load(Ordering::SeqCst);
         if code != 0 { error = Some(source_fault_error(code).into()); break; }
         if let Some(reason) = heartbeat.failure_at(started, Instant::now(), accepting.load(Ordering::SeqCst)) {
             error = Some(reason.into()); break;
         }
-        match raw_rx.recv_timeout(Duration::from_millis(10)) {
-            Ok(chunk) => {
+        match wait_for_capture(&control, &raw_rx, Duration::from_millis(10)) {
+            CaptureWake::Control(Control::Stop) => break,
+            CaptureWake::Control(Control::Cancel) => { cancelled = true; break; },
+            CaptureWake::Samples(chunk) => {
                 account_received_chunk(&chunk, &queued_samples, &mut captured, events);
                 duration_progress.store(captured.saturating_mul(1000) / u64::from(config.sample_rate.0), Ordering::SeqCst);
                 if level_at.elapsed() >= Duration::from_millis(50) {
@@ -346,8 +358,8 @@ fn capture_worker(device_id: Option<String>, conditioning_mode: ConditioningMode
                 if let Some(value) = resampler.error() { error = Some(value.into()); }
                 if error.is_some() { break; }
             },
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => { error = Some("microphone input disconnected".into()); break; },
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {},
+            CaptureWake::Disconnected => { error = Some("microphone input disconnected".into()); break; },
+            CaptureWake::CheckSupply => {},
         }
     }
     accepting.store(false, Ordering::SeqCst);
@@ -475,6 +487,29 @@ fn rms(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_wakes_capture_without_waiting_on_the_pcm_queue() {
+        let (_source, raw) = bounded(1);
+        let (tx, control) = bounded(0);
+        // The rendezvous can only complete if the worker waits on control too.
+        let sender = thread::spawn(move || tx.send_timeout(Control::Stop, Duration::from_secs(2)).is_ok());
+        assert!(matches!(wait_for_capture(&control, &raw, Duration::from_secs(5)), CaptureWake::Control(Control::Stop)));
+        assert!(sender.join().unwrap());
+    }
+
+    #[test]
+    fn stop_has_priority_and_preserves_the_accepted_tail_for_drain() {
+        let (source, raw) = bounded(1);
+        let (tx, control) = bounded(1);
+        source.send(RawChunk { samples: vec![0.25, -0.5], accepted_at: Instant::now() }).unwrap();
+        tx.send(Control::Stop).unwrap();
+        assert!(matches!(wait_for_capture(&control, &raw, Duration::ZERO), CaptureWake::Control(Control::Stop)));
+        assert_eq!(raw.try_recv().unwrap().samples, [0.25, -0.5]);
+        assert!(matches!(wait_for_capture(&control, &raw, Duration::ZERO), CaptureWake::CheckSupply));
+        drop(tx);
+        assert!(matches!(wait_for_capture(&control, &raw, Duration::ZERO), CaptureWake::Control(Control::Cancel)));
+    }
 
     #[test] fn pcm_supply_stall_is_detected_after_first_callback_at_the_five_second_boundary() {
         let started_at = Instant::now();

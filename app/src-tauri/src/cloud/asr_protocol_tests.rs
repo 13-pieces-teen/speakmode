@@ -16,9 +16,257 @@ async fn receive(socket:&mut WebSocketStream<TcpStream>)->Value {
 async fn emit(socket:&mut WebSocketStream<TcpStream>,value:Value){socket.send(Message::Text(value.to_string())).await.unwrap();}
 fn short_timeouts()->Timeouts {Timeouts{establishment:Duration::from_secs(2),send:Duration::from_secs(1),finish:Duration::from_secs(1)}}
 async fn run_local(url:String,audio:mpsc::Receiver<AsrInput>,cancel:CancellationToken,callback:Arc<dyn Fn(AsrProgress)+Send+Sync>,timeouts:Timeouts)->Result<Vec<SourceItem>,CloudError> {
-    run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"auto".into(),DictionarySnapshot::default(),"test-attempt".into(),audio,cancel,callback,url,timeouts).await
+    run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"auto".into(),DictionarySnapshot::default(),"test-attempt".into(),audio,cancel,callback,url,timeouts,None).await
 }
 fn ignored()->Arc<dyn Fn(AsrProgress)+Send+Sync>{Arc::new(|_|{})}
+
+#[test]
+fn incremental_display_matches_full_snapshots_through_late_metadata_and_missing_bases() {
+    let mut a = Assembler::default();
+    let rows = Mutex::new(Vec::new());
+    let snapshots = AtomicUsize::new(0);
+    let snapshot = |event| if let AsrProgress::Caption(items) = event {
+        snapshots.fetch_add(1, Ordering::Relaxed);
+        *rows.lock().unwrap() = items;
+    };
+    let patch = |delta: CaptionPatch| delta.apply(&mut rows.lock().unwrap()).is_some();
+    for (i, event) in [
+        json!({"type":"conversation.item.input_audio_transcription.text","item_id":"b","text":"后"}),
+        json!({"type":"conversation.item.input_audio_transcription.text","item_id":"a","text":"先"}),
+        json!({"type":"conversation.item.input_audio_transcription.text","item":{"id":"a"},"text":"先做"}),
+        json!({"type":"input_audio_buffer.speech_started","item_id":"a","audio_start_ms":0}),
+        json!({"type":"input_audio_buffer.committed","item_id":"a","previous_item_id":null}),
+        json!({"type":"input_audio_buffer.committed","item_id":"b","previous_item_id":"a"}),
+        json!({"type":"conversation.item.input_audio_transcription.text","item_id":"b","text":"后做"}),
+        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"先做。"}),
+        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"b","transcript":"后做。"}),
+    ].into_iter().enumerate() {
+        if i == 7 { rows.lock().unwrap().clear(); }
+        assert!(a.ingest(&event).unwrap());
+        a.publish_captions("attempt", &event, Some(&patch), &snapshot);
+        assert_eq!(*rows.lock().unwrap(), a.captions("attempt"));
+    }
+    assert_eq!(snapshots.load(Ordering::Relaxed), 6);
+    a.ingest(&json!({"type":"session.finished"})).unwrap();
+    assert_eq!(a.finish("attempt").unwrap()[0].text, "先做。");
+}
+
+#[test]
+fn long_realtime_revisions_copy_only_the_changed_row_while_order_is_stable() {
+    let mut a = Assembler::default();
+    let rows = Mutex::new(Vec::new());
+    let emitted = AtomicUsize::new(0);
+    let snapshot = |event| if let AsrProgress::Caption(items) = event {
+        emitted.fetch_add(items.len(), Ordering::Relaxed);
+        *rows.lock().unwrap() = items;
+    };
+    let patch = |delta: CaptionPatch| {
+        emitted.fetch_add(1, Ordering::Relaxed);
+        delta.apply(&mut rows.lock().unwrap()).is_some()
+    };
+    let mut full_rows = 0;
+    for n in 0..500usize {
+        let id = n.to_string();
+        a.ingest(&json!({"type":"input_audio_buffer.committed","item_id":id,
+            "previous_item_id":n.checked_sub(1).map(|prev| prev.to_string())})).unwrap();
+        for revision in 1..=10 {
+            let event = if revision == 10 {
+                json!({"type":"conversation.item.input_audio_transcription.completed",
+                    "item_id":id,"transcript":format!("第{n}句，确认。")})
+            } else {
+                json!({"type":"conversation.item.input_audio_transcription.text",
+                    "item_id":id,"text":format!("第{n}句"),"stash":revision.to_string()})
+            };
+            assert!(a.ingest(&event).unwrap());
+            a.publish_captions("attempt", &event, Some(&patch), &snapshot);
+            full_rows += n + 1;
+        }
+    }
+    assert_eq!(*rows.lock().unwrap(), a.captions("attempt"));
+    assert_eq!(full_rows, 1_252_500);
+    let observed = emitted.load(Ordering::Relaxed);
+    println!("realtime_fixture rows=500 events=5000 full_rows={full_rows} observed_rows={observed}");
+    assert_eq!(observed, 5_000);
+    a.ingest(&json!({"type":"session.finished"})).unwrap();
+    assert_eq!(a.finish("attempt").unwrap().len(), 500);
+}
+
+#[test]
+fn a_branch_after_a_valid_append_restores_provisional_order_and_never_finishes() {
+    let mut assembler = Assembler::default();
+    let displayed = Mutex::new(Vec::new());
+    let snapshots = AtomicUsize::new(0);
+    let snapshot = |event| if let AsrProgress::Caption(rows) = event {
+        snapshots.fetch_add(1, Ordering::Relaxed);
+        *displayed.lock().unwrap() = rows;
+    };
+    let apply = |patch: CaptionPatch| patch.apply(&mut displayed.lock().unwrap()).is_some();
+    // c also follows a, invalidating the chain a -> b. The next item cannot
+    // use the last row of this fallback as proof of an unambiguous prefix.
+    for (id, previous) in [("a", None), ("b", Some("a")), ("c", Some("a")), ("d", Some("c"))] {
+        let event = json!({"type":"conversation.item.input_audio_transcription.completed",
+            "item_id":id, "previous_item_id":previous, "transcript":id});
+        assert!(assembler.ingest(&event).unwrap());
+        assembler.publish_captions("attempt",&event,Some(&apply),&snapshot);
+        assert_eq!(*displayed.lock().unwrap(),assembler.captions("attempt"));
+    }
+    assert_eq!(snapshots.load(Ordering::Relaxed),3);
+    assembler.ingest(&json!({"type":"session.finished"})).unwrap();
+    assert_eq!(assembler.finish("attempt").unwrap_err().code,"ambiguous_order");
+}
+
+#[tokio::test]
+async fn cancelling_a_realtime_revision_prevents_queued_completion() {
+    let (url, peer) = server(|mut socket| async move {
+        receive(&mut socket).await;
+        emit(&mut socket, json!({"type":"session.updated"})).await;
+        receive(&mut socket).await;
+        emit(&mut socket, json!({"type":"conversation.item.input_audio_transcription.text","item_id":"a","text":"临时"})).await;
+        emit(&mut socket, json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"临时文本"})).await;
+        emit(&mut socket, json!({"type":"session.finished"})).await;
+    }).await;
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(AsrInput::Finish {next_sequence:0}).await.unwrap();
+    let cancel = CancellationToken::new();
+    let patch = |delta: CaptionPatch| {
+        assert_eq!(delta.row.revision, 2);
+        cancel.cancel();
+        true
+    };
+    let error = run_at(ProviderConfig::default(), "dummy".into(), "auto".into(), DictionarySnapshot::default(),
+        "attempt".into(), rx, cancel.clone(), ignored(), url, short_timeouts(), Some(&patch)).await.unwrap_err();
+    assert_eq!(error.code, "cancelled");
+    peer.await.unwrap();
+}
+
+#[test]
+fn append_audio_encodes_independent_pcm_frames_across_base64_chunks() {
+    let mut previous_id = None;
+    for count in [MAX_FRAME_SAMPLES, 1, 2, 3, MAX_FRAME_SAMPLES - 1] {
+        let pcm = (0..count).map(|i| i as i16 - 700).collect::<Vec<_>>();
+        let encoded: Value = serde_json::from_str(&append_audio(&pcm).unwrap()).unwrap();
+        assert_eq!(encoded["type"], "input_audio_buffer.append");
+        let id = Uuid::parse_str(encoded["event_id"].as_str().unwrap()).unwrap();
+        assert_ne!(Some(id), previous_id);
+        previous_id = Some(id);
+        let bytes = pcm.into_iter().flat_map(i16::to_le_bytes).collect::<Vec<_>>();
+        assert_eq!(encoded["audio"], STANDARD.encode(bytes));
+    }
+}
+
+#[test]
+fn late_order_metadata_refreshes_display_without_revising_final_text() {
+    let mut assembler = Assembler::default();
+    for id in ["b", "a"] {
+        assembler.ingest(&json!({"type":"conversation.item.input_audio_transcription.completed",
+            "item_id":id, "transcript":id})).unwrap();
+    }
+    assert_eq!(assembler.captions("test")[0].text, "b");
+    let commit = |id: &str, previous: Option<&str>| json!({
+        "type":"input_audio_buffer.committed", "item_id":id, "previous_item_id":previous
+    });
+    assembler.ingest(&commit("a", None)).unwrap();
+    let last = commit("b", Some("a"));
+    assert!(assembler.ingest(&last).unwrap());
+    assert!(!assembler.ingest(&last).unwrap());
+    let captions = assembler.captions("test");
+    assert_eq!(captions[0].text, "a");
+    assert!(captions.iter().all(|row| row.is_final && row.revision == 1));
+}
+
+#[test]
+fn full_reversed_chain_preserves_caption_and_source_order() {
+    let mut assembler = Assembler::default();
+    for n in (0..500usize).rev() {
+        assembler.ingest(&json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "item_id": n.to_string(), "transcript": format!("句{n}"),
+            "previous_item_id": n.checked_sub(1).map(|id|id.to_string()),
+        })).unwrap();
+    }
+    assembler.ingest(&json!({"type":"session.finished"})).unwrap();
+    let captions = assembler.captions("reverse");
+    let source = assembler.finish("reverse").unwrap();
+    assert_eq!(captions.len(), 500);
+    assert_eq!(source.len(), captions.len());
+    for (n, (caption, row)) in captions.iter().zip(&source).enumerate() {
+        assert_eq!(caption.id, format!("reverse:{n}"));
+        assert_eq!(caption.id, row.id);
+        assert_eq!(caption.text, row.text);
+        assert_eq!(caption.capture_order, n as u64);
+        assert_eq!(caption.capture_order, row.capture_order);
+    }
+}
+
+#[test]
+fn a_missing_middle_timestamp_does_not_mask_a_conflicting_chain() {
+    for (last_start, error) in [(30, None), (10, Some("conflicting_order")), (20, Some("ambiguous_order"))] {
+        let mut assembler = Assembler::default();
+        for (id, previous) in [("c", Some("b")), ("a", None), ("b", Some("a"))] {
+            assembler.ingest(&json!({
+                "type":"conversation.item.input_audio_transcription.completed",
+                "item_id":id, "previous_item_id":previous, "transcript":id,
+            })).unwrap();
+        }
+        for (id, start) in [("c", last_start), ("a", 20)] {
+            assembler.ingest(&json!({
+                "type":"input_audio_buffer.speech_started", "item_id":id, "audio_start_ms":start,
+            })).unwrap();
+        }
+        assembler.ingest(&json!({"type":"session.finished"})).unwrap();
+        let result = assembler.finish("attempt");
+        if let Some(code) = error {
+            assert_eq!(result.unwrap_err().code, code);
+            assert_eq!(assembler.captions("attempt").len(), 3);
+        } else {
+            let rows = result.unwrap();
+            assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+            assert_eq!(rows[1].start_ms, None);
+        }
+    }
+}
+
+#[test]
+fn broken_chains_allow_provisional_captions_but_never_a_final_source() {
+    for (links, code) in [
+        (["a", "a"], "ambiguous_order"),
+        (["c", "b"], "missing_predecessor"),
+        (["a", "missing"], "missing_predecessor"),
+    ] {
+        let mut assembler = Assembler::default();
+        for (id, previous) in [("c", Some(links[1])), ("a", None), ("b", Some(links[0]))] {
+            assembler.ingest(&json!({
+                "type":"conversation.item.input_audio_transcription.completed",
+                "item_id":id, "previous_item_id":previous, "transcript":id,
+            })).unwrap();
+        }
+        let rows = assembler.captions("attempt");
+        assert_eq!(rows.iter().map(|r|r.text.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        assembler.ingest(&json!({"type":"session.finished"})).unwrap();
+        assert_eq!(assembler.finish("attempt").unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn revisions_count_only_current_unicode_text_and_keep_finals_immutable_at_the_limit() {
+    let mut a = Assembler::default();
+    let prefix = "汉".repeat(79_998);
+    let partial = |id: &str, text: &str, stash: &str| json!({
+        "type":"conversation.item.input_audio_transcription.text","item_id":id,"text":text,"stash":stash,
+    });
+    assert!(a.ingest(&partial("a", &prefix, "🙂")).unwrap());
+    assert!(a.ingest(&partial("b", "A", "")).unwrap());
+    assert_eq!(a.ingest(&partial("b", "A", "B")).unwrap_err().code, "asr_limit");
+    assert!(!a.ingest(&partial("b", "", "A")).unwrap());
+    assert!(a.ingest(&partial("a", &prefix, "")).unwrap());
+    let completed = json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"b","transcript":"AB"});
+    assert!(a.ingest(&completed).unwrap());
+    assert!(!a.ingest(&completed).unwrap());
+    assert!(!a.ingest(&partial("b", "late", "")).unwrap());
+    assert_eq!(a.stats.chars, 80_000);
+    assert_eq!(a.stats.finalized, 1);
+    assert_eq!(a.captions("test")[1].text, "AB");
+}
 
 #[test]
 fn native_resampled_frames_satisfy_asr_tail_and_source_duration_contract() {
@@ -71,7 +319,7 @@ async fn frozen_dictionary_is_sent_once_as_corpus_context_without_replacing_prov
         emit(&mut socket,json!({"type":"session.finished"})).await;
     }).await;
     let (tx,rx)=mpsc::channel(1);tx.send(AsrInput::Finish{next_sequence:0}).await.unwrap();
-    let rows=run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"en".into(),frozen,"dictionary-attempt".into(),rx,CancellationToken::new(),ignored(),url,short_timeouts()).await.unwrap();
+    let rows=run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"en".into(),frozen,"dictionary-attempt".into(),rx,CancellationToken::new(),ignored(),url,short_timeouts(),None).await.unwrap();
     assert_eq!(rows[0].text,"provider spelling remains untouched");server.await.unwrap();
 }
 
@@ -89,7 +337,7 @@ async fn invalid_dictionary_is_rejected_before_opening_a_provider_connection() {
     let entries=(0..20).map(|index|crate::core::DictionaryEntry{id:format!("entry-{index}"),term:format!("{}-{index}","术".repeat(70)),created_at:"test".into(),updated_at:"test".into()}).collect();
     let oversized=DictionarySnapshot{version:1,entries};assert!(oversized.asr_context().unwrap().len()>4000);
     let (_tx,rx)=mpsc::channel(1);
-    let error=run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"auto".into(),oversized,"invalid-context".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),short_timeouts()).await.unwrap_err();
+    let error=run_at(ProviderConfig::default(),"test-only-not-a-real-key".into(),"auto".into(),oversized,"invalid-context".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),short_timeouts(),None).await.unwrap_err();
     assert_eq!(error.code,"dictionary_invalid");assert_eq!(error.stage,"configuration");
 }
 

@@ -1,4 +1,4 @@
-import {Fragment,useEffect,useRef,useState} from 'react';
+import {Fragment,useEffect,useMemo,useRef,useState} from 'react';
 import {Popover} from '@radix-ui/themes';
 import {CheckIcon} from '@radix-ui/react-icons';
 import {useDesktop} from '../services/DesktopProvider';
@@ -27,7 +27,15 @@ export function RecorderModeMenu({identity,canSelect,busy,open:menuOpen,onOpenCh
  useEffect(()=>{if(!menuOpen)setPreviewMode(null);},[menuOpen]);
  useEffect(()=>{const request=desktop.recorderModeRequest;if(!request||request.sequence<=handledMenuRequest.current)return;handledMenuRequest.current=request.sequence;if(!canSelect||request.sessionId!==(session?.sessionId??session?.id)||request.generation!==session?.generation)return;setMenu(true);},[desktop.recorderModeRequest,canSelect,session,setMenu]);
  useEffect(()=>{if(!menuOpen)return;const closeMenu=(event:Event)=>{if(event.target===window)setMenu(false);};window.addEventListener('blur',closeMenu);return()=>window.removeEventListener('blur',closeMenu);},[menuOpen,setMenu]);
- const options=scenarioOptions(current,catalog.modes).map(option=>({...option,revision:desktop.modes.find(mode=>mode.id===toModeId(option.id))?.revision??option.revision}));
+ const options=useMemo(()=>{
+  if(!menuOpen)return [];
+  const revisions=new Map(desktop.modes.map(mode=>[mode.id,mode.revision]));
+  return scenarioOptions(current,catalog.modes).map(option=>({
+   ...option,revision:revisions.get(toModeId(option.id))??option.revision
+  }));
+ },[menuOpen,current,catalog.modes,desktop.modes]);
+ // The tray intent listener above stays mounted even when the portal is closed.
+ if(!menuOpen)return null;
  const preview=options.find(option=>option.id===previewMode)??options.find(option=>option.id===current)??options[0];
  return <Popover.Root open={menuOpen} onOpenChange={setMenu}>
   <Popover.Anchor className="recorder-mode-anchor" aria-hidden="true" />

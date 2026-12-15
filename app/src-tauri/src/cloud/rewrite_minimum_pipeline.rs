@@ -149,24 +149,51 @@ async fn execute_with_policy(client:&reqwest::Client,config:&ProviderConfig,secr
             trace.native_deletion_verified=true;checkpoint(&cancel,deadline)?;return Ok(repaired);
         }
         // No second repair and no reuse of the pre-repair verdict.
-        let request=semantic_review::prepare_minimum_with_writing_context_and_format(config,mode,source,&repaired,context,
-            review_format.unwrap_or_else(||semantic_review::minimum_format(config,source))).map_err(safe_error)?;
-        checkpoint(&cancel,deadline)?;trace.calls+=1;
-        let content=super::fluent_pipeline::request_observed(client,config,secret,endpoint,&request.body,&cancel,&execution,RequestStage::FinalReview).await?;
-        request.validate_personalization(context)?;
-        let mut review=semantic_review::parse_minimum(&content,&request,mode,source,&repaired).map_err(safe_error)?;
-        // Final review records its own request-derived wire contract as well.
-        if context.is_some(){review.protocol_version=super::writing_context::VERSION;}
-        trace.final_review=Some(review.clone());checkpoint(&cancel,deadline)?;
-        if !review.accepted() || local_repair::residue_hint(source,&repaired).is_some(){
-            execution.publish_reviewable(&repaired,&cancel,ManualReviewIssue::ReviewRejected);return Err(rejected());
-        }
-        Ok(repaired)
+        verify_final_draft(client,config,secret,mode,source,&cancel,endpoint,&execution,context,
+            repaired,review_format,RequestStage::FinalReview,&mut trace).await
     };
     let result=tokio::select!{biased;_=cancel.cancelled()=>Err(cancelled()),result=tokio::time::timeout_at(deadline,job)=>result.unwrap_or_else(|_|Err(timeout()))};
     let result=checkpoint(&cancel,deadline).and(result);
     trace.elapsed_ms=started.elapsed().as_millis() as u64;
     Outcome{result,trace}
+}
+
+/// Resume exactly the review that lost its response. Keep the already
+/// normalized wording, check it again locally and require a new, bound verdict.
+/// No regeneration, repair loop or automatic acceptance of an unreviewed draft.
+pub(super) async fn resume_review(client:&reqwest::Client,config:&ProviderConfig,secret:&str,
+    mode:&ModeSnapshot,source:&SourceRevision,cancel:CancellationToken,endpoint:&str,execution:RewriteExecution,
+    context:&crate::core::writing_context::WritingContext,draft:RewriteResult)->Result<RewriteResult,CloudError> {
+    execution.checkpoint(&cancel)?;
+    context.validate().map_err(|_|CloudError::new("invalid_writing_context","rewrite","输入位置上下文无效"))?;
+    super::review_admission_with_writing_context(mode,source,&draft,Some(context)).map_err(safe_error)?;
+    super::writing_context::validate_tense(source,&draft)?;
+    verify_final_draft(client,config,secret,mode,source,&cancel,endpoint,&execution,Some(context),
+        draft,None,RequestStage::Review,&mut Trace::default()).await
+}
+
+async fn verify_final_draft(client:&reqwest::Client,config:&ProviderConfig,secret:&str,
+    mode:&ModeSnapshot,source:&SourceRevision,cancel:&CancellationToken,endpoint:&str,execution:&RewriteExecution,
+    context:Option<&crate::core::writing_context::WritingContext>,draft:RewriteResult,
+    review_format:Option<semantic_review::MinimumReviewFormat>,stage:RequestStage,trace:&mut Trace)
+    ->Result<RewriteResult,CloudError> {
+    execution.checkpoint(cancel)?;
+    let request=semantic_review::prepare_minimum_with_writing_context_and_format(config,mode,source,&draft,context,
+        review_format.unwrap_or_else(||semantic_review::minimum_format(config,source))).map_err(safe_error)?;
+    execution.checkpoint(cancel)?;
+    trace.calls+=1;
+    let content=super::fluent_pipeline::request_observed(client,config,secret,endpoint,&request.body,cancel,execution,stage).await?;
+    request.validate_personalization(context)?;
+    let mut review=semantic_review::parse_minimum(&content,&request,mode,source,&draft).map_err(safe_error)?;
+    if context.is_some(){review.protocol_version=super::writing_context::VERSION;}
+    let accepted=review.accepted() && local_repair::residue_hint(source,&draft).is_none();
+    trace.final_review=Some(review);
+    execution.checkpoint(cancel)?;
+    if !accepted {
+        execution.publish_reviewable(&draft,cancel,ManualReviewIssue::ReviewRejected);
+        return Err(rejected());
+    }
+    Ok(draft)
 }
 
 /// Fixed-text paired evaluation only. Keeps full review in both arms, records

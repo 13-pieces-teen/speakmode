@@ -8,7 +8,7 @@ const root=fileURLToPath(new URL('../',import.meta.url)),out=root+'/.validation/
 await mkdir(out,{recursive:true});
 const source=await readFile(root+'/app/src/windows/captions.ts','utf8');
 await writeFile(out+'/captions-check.mjs',ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
-const {mergeCaptions,captionSnapshot,captionTail,followCaptionOffset}=await import(pathToFileURL(out+'/captions-check.mjs'));
+const {mergeCaptions,captionSnapshot,captionTail,followCaptionOffset,hasNewFinal}=await import(pathToFileURL(out+'/captions-check.mjs'));
 const tests=[];const test=(name,run)=>{try{run();tests.push({name,status:'PASS'});}catch(error){tests.push({name,status:'FAIL',error:String(error)});}};
 const item=(id,text,revision=1,final=false,captureOrder=0)=>({id,text,revision,final,captureOrder});
 test('Revision replacements do not repeat text; stale updates are ignored',()=>{
@@ -33,6 +33,26 @@ test('Collapsed DOM tail is bounded but full source data is retained',()=>{
 });
 test('Long Unicode item clipping preserves code points',()=>{
  const tail=captionTail([item('a','🙂'.repeat(1500))]);assert.equal(Array.from(tail[0].text).length,1201);assert(!tail[0].text.includes('\uFFFD'));
+});
+test('Aligned updates retain a stable prefix and detect finalization and late reordering',()=>{
+ const initial=[item('a','已确认',1,true),item('b','草稿',2,false,1)];
+ assert.equal(mergeCaptions(initial,initial.map(row=>({...row}))),initial);
+ const final=mergeCaptions(initial,[initial[0],item('b','最终',2,true,1)]);
+ assert(hasNewFinal(initial,final));assert.equal(final[0],initial[0]);
+ assert(!hasNewFinal(final,final));
+ const reordered=mergeCaptions(final,[item('a','ignored',2,true,2),final[1]]);
+ assert.equal(reordered[0].id,'b');assert(!hasNewFinal(final,reordered));
+ assert(hasNewFinal(initial,reordered));
+ assert(!hasNewFinal(initial,mergeCaptions(initial,[initial[0],item('b','草稿2',3,false,1)])));
+});
+test('Scalar clipping matches full iteration across segments and very long mixed text',()=>{
+ const long=item('a','中🙂b'.repeat(20000)),last=item('b','🦊',1,true,1);
+ for(const limit of [2,3,4,5,1200]){
+  const tail=captionTail([long,last],8,limit);
+  assert.equal(tail[0].text,'…'+Array.from(long.text).slice(1-limit).join(''));
+  assert.equal(tail[1],last);
+ }
+ assert.deepEqual(captionTail([item('e','')]),[]);
 });
 test('Short tail corrections do not pull the prefix right; major corrections keep text visible',()=>{
  assert.equal(followCaptionOffset(500,430,400),500);assert.equal(followCaptionOffset(500,40,400),180);assert.equal(followCaptionOffset(500,0,400),0);

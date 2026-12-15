@@ -7,7 +7,7 @@ fn cached_failure(h:&AppHub,id:&str)->Instant {
     install(h,id,SessionPhase::Incomplete,true);
     let created=Instant::now();
     let mut inner=h.inner.lock().unwrap();let session=inner.active.as_mut().unwrap();
-    session.cache=Some(vec![1;1600]);session.cache_complete=true;session.cache_created=Some(created);
+    session.cache=Some(Arc::new(vec![1;1600]));session.cache_complete=true;session.cache_created=Some(created);
     session.prefs.keep_history=false;
     created
 }
@@ -26,7 +26,7 @@ fn expired_recovery_snapshot_releases_pcm_instead_of_only_hiding_retry() {
     {
         let mut inner = h.inner.lock().unwrap();
         let session = inner.active.as_mut().unwrap();
-        session.cache = Some(vec![1; 1600]);
+        session.cache = Some(Arc::new(vec![1; 1600]));
         session.cache_complete = true;
         session.cache_created = Some(Instant::now() - Duration::from_secs(1801));
     }
@@ -45,7 +45,7 @@ async fn retention_deadline_releases_pcm_without_ui_or_snapshot_activity() {
     {
         let mut inner = h.inner.lock().unwrap();
         let session = inner.active.as_mut().unwrap();
-        session.cache = Some(vec![1; 1600]);
+        session.cache = Some(Arc::new(vec![1; 1600]));
         session.cache_complete = true;
         session.cache_created = Some(created);
     }
@@ -90,7 +90,7 @@ async fn explicit_recovery_activation_restores_failed_audio_with_a_new_generatio
 
 fn finished_later_failure(h:&AppHub)->(String,u64,Instant) {
     let created=Instant::now();let mut inner=h.inner.lock().unwrap();let s=inner.active.as_mut().unwrap();
-    s.phase=SessionPhase::Incomplete;s.processing_worker_released=true;s.cache=Some(vec![2;3200]);
+    s.phase=SessionPhase::Incomplete;s.processing_worker_released=true;s.cache=Some(Arc::new(vec![2;3200]));
     s.cache_complete=true;s.cache_created=Some(created);s.asr_attempt_id=Some("attempt-later".into());
     (s.id.clone(),s.generation,created)
 }
@@ -310,7 +310,7 @@ async fn expiry_cancels_an_owned_retry_but_waits_for_release_and_rejects_late_co
         s.cache_created=Some(Instant::now()-AUDIO_CACHE_RETENTION-Duration::from_secs(1));s.cancel.clone()};
     let lease=h.processing_lease("running",7);
     let(tx,_rx)=mpsc::channel(1);let ready=Arc::new(AtomicBool::new(false));let notify=Arc::new(Notify::new());
-    let producer_token=token.clone();let producer=tokio::spawn(async move {retry_audio::replay(vec![1;3200],tx,producer_token,ready,notify,&DiagnosticsRecorder::default(),None).await});
+    let producer_token=token.clone();let producer=tokio::spawn(async move {retry_audio::replay(Arc::new(vec![1;3200]),tx,producer_token,ready,notify,&DiagnosticsRecorder::default(),None).await});
     let snapshot=h.snapshot("main").unwrap();assert!(token.is_cancelled());assert_eq!(snapshot["session"]["workerReleased"],false);assert_eq!(snapshot["session"]["state"],"incomplete");
     assert_eq!(snapshot["session"]["errorCode"],"asr_retry_expired");
     h.fail("running",7,ApiError::new("cancelled","asr","late provider cancellation"),true);

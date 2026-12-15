@@ -2,6 +2,14 @@
 use super::*;
 use crossbeam_channel::Receiver;
 
+/// Local completeness and queue delivery are separate outcomes. A receiver
+/// disappearing during the drain does not invalidate verified microphone PCM.
+pub(super) struct CaptureOutcome {
+    pub summary:CaptureSummary,
+    pub cache:Vec<i16>,
+    pub send_failure:Option<ApiError>,
+}
+
 pub(super) trait CaptureSource {
     fn frames(&self)->&Receiver<AudioFrame>;
     fn events(&self)->&Receiver<AudioEvent>;

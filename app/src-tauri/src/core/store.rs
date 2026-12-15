@@ -1,4 +1,8 @@
 use super::types::*;
+
+#[path = "history_search.rs"]
+mod history_search;
+use history_search::SearchWindow;
 use super::OnboardingProgress;
 use super::personalization::*;
 use super::{CommitGuard,commit_guard::CommitKind};
@@ -79,7 +83,14 @@ fn valid_id(value: &str) -> StoreResult<()> {
 }
 pub fn source_character_count(text: &str) -> u64 {
     // Count letters/numbers/marks; exclude whitespace, punctuation, symbols and controls.
-    text.chars().filter(|c| c.is_alphanumeric() || c.is_mark()).count() as u64
+    text.chars().filter(|&c| is_source_character(c)).count() as u64
+}
+fn is_source_character(c: char) -> bool {
+    c.is_alphanumeric() || c.is_mark()
+}
+fn revision_character_count(source: &SourceRevision) -> u64 {
+    // The newlines separating items do not contribute to usage.
+    source.items.iter().map(|item| source_character_count(&item.text)).sum()
 }
 
 const MIGRATION_V1: &str = r#"
@@ -145,6 +156,43 @@ INSERT OR IGNORE INTO personalization_statistics_health VALUES(1,0,0);
 PRAGMA user_version=6;
 "#;
 
+// These additive indexes are safe for existing v6 databases and older clients.
+// Both foreign keys on outputs are checked during history deletion.
+const HISTORY_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(ended_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS outputs_session ON outputs(session_id);
+CREATE INDEX IF NOT EXISTS outputs_source ON outputs(source_id);
+"#;
+
+// LEFT JOIN keeps source-only checkpoints visible. A dangling pointer must
+// still produce a read error, never a shorter page or a different session.
+const HISTORY_SELECT: &str = r#"
+SELECT s.seed, s.status, s.source_id, s.output_id, s.undo_id, src.data, o.data, p.data, s.rowid
+FROM sessions s
+LEFT JOIN sources src ON src.id=s.source_id AND src.session_id=s.id
+LEFT JOIN outputs o ON o.id=s.output_id AND o.session_id=s.id AND o.source_id=s.source_id
+LEFT JOIN personalization_references p ON p.output_id=o.id
+"#;
+
+fn history_detail(row: &rusqlite::Row<'_>) -> StoreResult<HistoryDetail> {
+    let session = SessionRecord {
+        seed: decode(row.get(0)?)?,
+        status: decode(json_string(&row.get::<_, String>(1)?))?,
+        current_source_id: row.get(2)?,
+        current_output_id: row.get(3)?,
+        undo_target_id: row.get(4)?,
+    };
+    let source = decode(row.get::<_, Option<String>>(5)?.ok_or(StoreError::NotFound)?)?;
+    let output = if session.current_output_id.is_some() {
+        let mut output = decode(row.get::<_, Option<String>>(6)?.ok_or(StoreError::NotFound)?)?;
+        Store::apply_personalization_reference(&mut output, row.get(7)?)?;
+        Some(output)
+    } else {
+        None
+    };
+    Ok(HistoryDetail { can_undo: session.undo_target_id.is_some(), session, source, output })
+}
+
 #[derive(Clone)]
 struct MemorySession {
     record: SessionRecord,
@@ -156,6 +204,7 @@ struct MemorySession {
 /// Production writes use with_commit_guard; only final COMMIT and memory publication hold its gate.
 pub struct Store {
     connection: Connection,
+    history_search: std::cell::RefCell<Option<SearchWindow>>,
     memory_sessions: HashMap<String, MemorySession>,
     latest_memory_ready: Option<String>,
     commit_guard:Option<Arc<CommitGuard>>,
@@ -205,7 +254,8 @@ impl Store {
             tx.execute_batch(MIGRATION_V6)?;
             tx.commit()?;
         }
-        Ok(Self { connection, memory_sessions: HashMap::new(), latest_memory_ready: None,commit_guard:None,health })
+        connection.execute_batch(HISTORY_INDEXES)?;
+        Ok(Self { connection, history_search: Default::default(), memory_sessions: HashMap::new(), latest_memory_ready: None,commit_guard:None,health })
     }
 
     pub fn with_commit_guard<T>(&mut self,guard:Arc<CommitGuard>,operation:impl FnOnce(&mut Self)->StoreResult<T>)->StoreResult<T> {
@@ -262,15 +312,17 @@ impl Store {
             return Err(invalid("dictionary_duplicate"));
         }
         let timestamp = chrono::Utc::now().to_rfc3339();
-        if let Some(entry_id) = draft.id {
+        let change = if let Some(entry_id) = draft.id {
             valid_id(&entry_id)?;
-            let entry = next.entries.iter_mut().find(|entry| entry.id==entry_id).ok_or(StoreError::NotFound)?;
-            if entry.term==term { return self.publish_dictionary(next,expected_version,false); }
+            let (index, entry) = next.entries.iter_mut().enumerate().find(|(_, entry)| entry.id==entry_id).ok_or(StoreError::NotFound)?;
+            if entry.term==term { return self.publish_dictionary(next, expected_version, DictionaryChange::Unchanged); }
             entry.term=term;entry.updated_at=timestamp;
+            DictionaryChange::Edit(index)
         } else {
             next.entries.push(DictionaryEntry { id: id(), term, created_at: timestamp.clone(), updated_at: timestamp });
-        }
-        self.publish_dictionary(next,expected_version,true)
+            DictionaryChange::AppendFrom(next.entries.len() - 1)
+        };
+        self.publish_dictionary(next, expected_version, change)
     }
     /// Atomic append: normalize for deduplication, preserve the first user spelling.
     pub fn import_dictionary(&mut self, terms: Vec<String>, expected_version: u64) -> StoreResult<DictionarySnapshot> {
@@ -278,41 +330,33 @@ impl Store {
         let mut next = self.checked_dictionary(expected_version)?;
         let mut normalized = next.entries.iter().map(|entry| folded(&entry.term)).collect::<HashSet<_>>();
         let timestamp = chrono::Utc::now().to_rfc3339();
-        let mut changed = false;
+        let start = next.entries.len();
         for raw in terms {
             let term = dictionary_term(&raw)?;
             if normalized.insert(folded(&term)) {
-                next.entries.push(DictionaryEntry { id:id(),term,created_at:timestamp.clone(),updated_at:timestamp.clone() });changed=true;
+                next.entries.push(DictionaryEntry { id:id(),term,created_at:timestamp.clone(),updated_at:timestamp.clone() });
             }
         }
-        self.publish_dictionary(next,expected_version,changed)
+        let change = if next.entries.len() == start { DictionaryChange::Unchanged } else { DictionaryChange::AppendFrom(start) };
+        self.publish_dictionary(next, expected_version, change)
     }
     pub fn delete_dictionary_entry(&mut self, entry_id: &str, expected_version: u64) -> StoreResult<DictionarySnapshot> {
         valid_id(entry_id)?;
         let mut next=self.checked_dictionary(expected_version)?;
         let position=next.entries.iter().position(|entry|entry.id==entry_id).ok_or(StoreError::NotFound)?;
         next.entries.remove(position);
-        self.publish_dictionary(next,expected_version,true)
+        self.publish_dictionary(next, expected_version, DictionaryChange::Delete(entry_id))
     }
-    fn publish_dictionary(&mut self, mut next: DictionarySnapshot, expected_version: u64, changed: bool) -> StoreResult<DictionarySnapshot> {
-        next.entries.sort_by_cached_key(|entry|(folded(&entry.term),entry.id.clone()));
+    fn publish_dictionary(&mut self, mut next: DictionarySnapshot, expected_version: u64, change: DictionaryChange<'_>) -> StoreResult<DictionarySnapshot> {
         validate_dictionary(&next)?;
         let guard=self.commit_guard.clone();
         let tx=CheckedTransaction::new(&mut self.connection,self.health.clone())?;
-        if changed { next.version=expected_version.checked_add(1).ok_or_else(||invalid("version overflow"))?; }
-        // Acquire the writer directly instead of upgrading a read transaction,
-        // which SQLite can reject immediately while another writer is waiting.
-        let updated=tx.execute("UPDATE dictionary_meta SET version=?1 WHERE singleton=1 AND version=?2",params![i64_checked(next.version)?,i64_checked(expected_version)?])?;
-        if updated!=1 { let current:u64=tx.query_row("SELECT version FROM dictionary_meta WHERE singleton=1",[],|row|row.get(0))?;return Err(StoreError::Conflict{current:current.to_string()}); }
-        if changed {
-            tx.execute("DELETE FROM dictionary_entries",[])?;
-            for entry in &next.entries {
-                tx.execute("INSERT INTO dictionary_entries(id,normalized_term,term,created_at,updated_at) VALUES(?1,?2,?3,?4,?5)",params![entry.id,folded(&entry.term),entry.term,entry.created_at,entry.updated_at])?;
-            }
-        }
+        if !matches!(change, DictionaryChange::Unchanged) { next.version=expected_version.checked_add(1).ok_or_else(||invalid("version overflow"))?; }
+        write_dictionary_transaction(&tx, &next, expected_version, change)?;
         // A no-op is still arbitrated at completion, so accepted cancellation cannot
         // masquerade as a successful dictionary operation.
         tx.commit_guarded(guard.as_deref(),CommitKind::Revision,||{})?;
+        next.entries.sort_by_cached_key(|entry| folded(&entry.term));
         Ok(next)
     }
     pub fn provider_config(&self) -> StoreResult<ProviderConfig> {
@@ -448,7 +492,12 @@ impl Store {
             let tx=CheckedTransaction::new(&mut self.connection,self.health.clone())?;
             tx.execute("INSERT INTO sessions(id,seed,status,source_id,ended_at,search_text) VALUES(?1,?2,'checkpointed',?3,?4,?5)",params![seed.id,json(&seed)?,source.id,seed.ended_at,folded(&source.text())])?;
             tx.execute("INSERT INTO sources(id,session_id,attempt_id,data) VALUES(?1,?2,?3,?4)",params![source.id,seed.id,source.asr_attempt_id,json(&source)?])?;
-            for item in &source.items{tx.execute("INSERT INTO source_items(source_id,item_id,provider_item_id,capture_order,data) VALUES(?1,?2,?3,?4,?5)",params![source.id,item.id,item.provider_item_id,i64_checked(item.capture_order)?,json(item)?])?;}
+            {
+                let mut insert = tx.prepare_cached("INSERT INTO source_items(source_id,item_id,provider_item_id,capture_order,data) VALUES(?1,?2,?3,?4,?5)")?;
+                for item in &source.items {
+                    insert.execute(params![source.id,item.id,item.provider_item_id,i64_checked(item.capture_order)?,json(item)?])?;
+                }
+            }
             tx.commit_guarded(guard.as_deref(),CommitKind::Checkpoint,||{})?;
         }
         Ok(result)
@@ -529,27 +578,14 @@ impl Store {
             let output=memory.record.current_output_id.as_ref().and_then(|i|memory.outputs.get(i)).cloned();
             return Ok(HistoryDetail {session:memory.record.clone(),source:memory.source.clone(),output,can_undo:memory.record.undo_target_id.is_some()});
         }
-        let row:Option<(String,String,String,Option<String>,Option<String>)>=self.connection.query_row("SELECT seed,status,source_id,output_id,undo_id FROM sessions WHERE id=?1",[session_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-        let (seed,status,source_id,output_id,undo_id)=row.ok_or(StoreError::NotFound)?;
-        let source=self.get_source(&source_id)?;
-        let output=output_id.as_ref().map(|id|self.get_output(id)).transpose()?;
-        Ok(HistoryDetail {session:SessionRecord {seed:decode(seed)?,status:decode(json_string(&status))?,current_source_id:source_id,current_output_id:output_id,undo_target_id:undo_id.clone()},source,output,can_undo:undo_id.is_some()})
+        let mut stmt = self.connection.prepare_cached(&format!("{HISTORY_SELECT} WHERE s.id=?1"))?;
+        let mut rows = stmt.query([session_id])?;
+        history_detail(rows.next()?.ok_or(StoreError::NotFound)?)
     }
     pub fn latest_temporary_result(&self) -> StoreResult<Option<HistoryDetail>> {
         self.latest_memory_ready.as_ref().map(|id|self.get_result(id)).transpose()
     }
 
-    pub fn history_list(&self, query: &str, cursor: u64, limit: u64) -> StoreResult<HistoryPage> {
-        if query.chars().count()>4000 { return Err(invalid("search query is too long")); }
-        let query=folded(query.trim()); let limit=limit.clamp(1,50);
-        let total:u64=self.connection.query_row("SELECT COUNT(*) FROM sessions WHERE instr(search_text,?1)>0",[&query],|r|r.get(0))?;
-        let mut stmt=self.connection.prepare("SELECT id FROM sessions WHERE instr(search_text,?1)>0 ORDER BY ended_at DESC,id DESC LIMIT ?2 OFFSET ?3")?;
-        let ids=stmt.query_map(params![query,i64_checked(limit)?,i64_checked(cursor)?],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
-        let mut items=Vec::with_capacity(ids.len());
-        for session_id in ids { items.push(summary(&self.get_result(&session_id)?)); }
-        let next=cursor.saturating_add(items.len() as u64);
-        Ok(HistoryPage {items,total,next_cursor:if next<total {Some(next)} else {None}})
-    }
     pub fn history_get(&self, session_id: &str) -> StoreResult<HistoryDetail> {
         let detail=self.get_result(session_id)?;
         if detail.session.seed.storage_policy!=StoragePolicy::History { return Err(StoreError::NotFound); }
@@ -632,20 +668,30 @@ impl Store {
         output.id=id();output.kind=RevisionKind::Edit;output.creation_reason=CreationReason::History;output.created_at=created_at.into();
         output.clear_rewrite_fallback();
         let mut status=CorrectionDictionaryStatus::NotRequested;
-        let dictionary=if let Some(expected)=expected_dictionary_version {
+        let mut dictionary=if let Some(expected)=expected_dictionary_version {
             let mut next=self.checked_dictionary(expected)?;
-            if next.entries.iter().any(|entry|folded(&entry.term)==folded(&term)) {
+            let normalized = folded(&term);
+            if next.entries.iter().any(|entry|folded(&entry.term)==normalized) {
                 status=CorrectionDictionaryStatus::Existing;
             }else{
                 next.entries.push(DictionaryEntry{id:id(),term,created_at:created_at.into(),updated_at:created_at.into()});
-                next.entries.sort_by_cached_key(|entry|(folded(&entry.term),entry.id.clone()));
                 next.version=expected.checked_add(1).ok_or_else(||invalid("dictionary_version"))?;
                 status=CorrectionDictionaryStatus::Added;
             }
             validate_dictionary(&next)?;Some(next)
         }else{None};
-        let mutation=dictionary.as_ref().zip(expected_dictionary_version).map(|(next,expected)|(next,expected,status==CorrectionDictionaryStatus::Added));
+        let mutation = dictionary.as_ref().zip(expected_dictionary_version).map(|(next, expected)| {
+            let change = if status == CorrectionDictionaryStatus::Added {
+                DictionaryChange::AppendFrom(next.entries.len() - 1)
+            } else {
+                DictionaryChange::Unchanged
+            };
+            (next, expected, change)
+        });
         let detail=self.commit_revision_with_dictionary(session_id,expected_current_revision_id,output,false,mutation)?;
+        if let Some(snapshot) = &mut dictionary {
+            snapshot.entries.sort_by_cached_key(|entry| folded(&entry.term));
+        }
         Ok(CorrectionReceipt{detail,dictionary,dictionary_status:status})
     }
     pub fn undo_output(&mut self, session_id:&str, expected_current_revision_id:&str, created_at:&str) -> StoreResult<HistoryDetail> {
@@ -666,7 +712,7 @@ impl Store {
     fn commit_revision(&mut self, session_id:&str, expected:&str, output:OutputRevision, clear_undo:bool) -> StoreResult<HistoryDetail> {
         self.commit_revision_with_dictionary(session_id,expected,output,clear_undo,None)
     }
-    fn commit_revision_with_dictionary(&mut self, session_id:&str, expected:&str, mut output:OutputRevision, clear_undo:bool, dictionary:Option<(&DictionarySnapshot,u64,bool)>) -> StoreResult<HistoryDetail> {
+    fn commit_revision_with_dictionary(&mut self, session_id:&str, expected:&str, mut output:OutputRevision, clear_undo:bool, dictionary:Option<(&DictionarySnapshot,u64,DictionaryChange<'_>)>) -> StoreResult<HistoryDetail> {
         self.ensure_personalization_live(&output)?;
         let detail=self.get_result(session_id)?;
         self.current_for_edit(session_id,expected)?;
@@ -752,16 +798,24 @@ impl Store {
         tx.execute("UPDATE sessions SET status='interrupted' WHERE status='checkpointed'",[])?;
         tx.execute("UPDATE delivery_attempts SET state='unconfirmed',reason='interruptedBeforeReceipt' WHERE state='prepared'",[])?;
         tx.execute("UPDATE delivery_attempts SET state='unconfirmed',reason='interrupted' WHERE state='dispatched'",[])?;
-        let pending={
-            let mut statement=tx.prepare("SELECT task_id,data FROM personalization_events")?;
-            let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        for (task_id,data) in pending {
-            // Invalid statistics remain visible as read errors; they must not
-            // prevent ordinary session recovery or be silently rewritten.
-            let Ok(mut event)=serde_json::from_str::<PersonalizationEvent>(&data) else{continue;};
-            if event.task_id!=task_id || event.validate().is_err() || event.status!=PersonalizationEventStatus::Started {continue;}
+        // Finish the scan before updating this table, but retain only unfinished
+        // events instead of buffering every serialized event since installation.
+        let mut pending = Vec::new();
+        {
+            let mut statement = tx.prepare("SELECT task_id,data FROM personalization_events")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let task_id: String = row.get(0)?;
+                let data: String = row.get(1)?;
+                // Invalid statistics remain visible as read errors; they must not
+                // prevent ordinary session recovery or be silently rewritten.
+                let Ok(event) = serde_json::from_str::<PersonalizationEvent>(&data) else { continue; };
+                if event.status == PersonalizationEventStatus::Started && event.task_id == task_id && event.validate().is_ok() {
+                    pending.push((event, data));
+                }
+            }
+        }
+        for (mut event, data) in pending {
             // The old process cannot complete these jobs. Use the existing
             // failure state, not success or a fabricated user cancellation.
             // Preserve recorded duration: downtime is not processing latency.
@@ -771,7 +825,7 @@ impl Store {
             if event.personalized&&event.reference_dispatch==Some(ReferenceDispatch::NotStarted) {
                 event.reference_dispatch=Some(ReferenceDispatch::Unknown);
             }
-            let changed=tx.execute("UPDATE personalization_events SET data=?1 WHERE task_id=?2 AND data=?3",params![json(&event)?,task_id,data])?;
+            let changed=tx.execute("UPDATE personalization_events SET data=?1 WHERE task_id=?2 AND data=?3",params![json(&event)?,event.task_id,data])?;
             if changed!=1{return Err(StoreError::Conflict{current:"personalization_recovery_changed".into()});}
         }
         tx.commit()?;
@@ -813,13 +867,36 @@ impl<'a> Deref for CheckedTransaction<'a>{type Target=Transaction<'a>;fn deref(&
 impl Drop for CheckedTransaction<'_>{fn drop(&mut self){let _=self.rollback_checked();}}
 fn finalize_memory(guard:Option<&CommitGuard>,kind:CommitKind,publish:impl FnOnce())->StoreResult<()>{if let Some(guard)=guard{guard.finalize(kind,||{publish();Ok(())})}else{publish();Ok(())}}
 
-fn write_dictionary_transaction(tx:&Transaction<'_>,next:&DictionarySnapshot,expected:u64,changed:bool)->StoreResult<()> {
+// These indices refer to the validated snapshot before sorting for the UI.
+enum DictionaryChange<'a> {
+    Unchanged,
+    AppendFrom(usize),
+    Edit(usize),
+    Delete(&'a str),
+}
+
+fn write_dictionary_transaction(tx:&Transaction<'_>,next:&DictionarySnapshot,expected:u64,change:DictionaryChange<'_>)->StoreResult<()> {
+    // Acquire the writer directly. Version arbitration and all affected words
+    // share the same transaction, including optional term corrections.
     let updated=tx.execute("UPDATE dictionary_meta SET version=?1 WHERE singleton=1 AND version=?2",params![i64_checked(next.version)?,i64_checked(expected)?])?;
     if updated!=1 {let current:u64=tx.query_row("SELECT version FROM dictionary_meta WHERE singleton=1",[],|row|row.get(0))?;return Err(StoreError::Conflict{current:current.to_string()});}
-    if changed {
-        // This helper is used only after validation of the bounded snapshot.
-        tx.execute("DELETE FROM dictionary_entries",[])?;
-        for entry in &next.entries {tx.execute("INSERT INTO dictionary_entries(id,normalized_term,term,created_at,updated_at) VALUES(?1,?2,?3,?4,?5)",params![entry.id,folded(&entry.term),entry.term,entry.created_at,entry.updated_at])?;}
+    match change {
+        DictionaryChange::Unchanged => {}
+        DictionaryChange::AppendFrom(start) => {
+            let mut insert = tx.prepare_cached("INSERT INTO dictionary_entries(id,normalized_term,term,created_at,updated_at) VALUES(?1,?2,?3,?4,?5)")?;
+            for entry in &next.entries[start..] {
+                insert.execute(params![entry.id,folded(&entry.term),entry.term,entry.created_at,entry.updated_at])?;
+            }
+        }
+        DictionaryChange::Edit(index) => {
+            let entry = &next.entries[index];
+            let changed = tx.execute("UPDATE dictionary_entries SET normalized_term=?1,term=?2,updated_at=?3 WHERE id=?4",
+                params![folded(&entry.term),entry.term,entry.updated_at,entry.id])?;
+            if changed != 1 { return Err(StoreError::NotFound); }
+        }
+        DictionaryChange::Delete(id) => {
+            if tx.execute("DELETE FROM dictionary_entries WHERE id=?1", [id])? != 1 { return Err(StoreError::NotFound); }
+        }
     }
     Ok(())
 }
@@ -849,7 +926,7 @@ fn validate_source(seed:&SessionSeed,source:&SourceRevision) -> StoreResult<()> 
         if item.start_ms.zip(item.end_ms).is_some_and(|(start,end)|start>end) {return Err(invalid("invalid source time range"));}
         previous=Some(item.capture_order);
     }
-    if source_character_count(&source.text())==0 {return Err(invalid("empty speech is not a valid checkpoint"));}
+    if !source.items.iter().any(|item| item.text.chars().any(is_source_character)) {return Err(invalid("empty speech is not a valid checkpoint"));}
     Ok(())
 }
 pub fn validate_output(output:&OutputRevision,source:&SourceRevision) -> StoreResult<()> {
@@ -896,7 +973,7 @@ pub fn validate_output(output:&OutputRevision,source:&SourceRevision) -> StoreRe
     Ok(())
 }
 fn usage_for(seed:&SessionSeed,source:&SourceRevision) -> UsageEvent {
-    UsageEvent {session_id:seed.id.clone(),source_char_count:source_character_count(&source.text()),capture_duration_ms:seed.capture_duration_ms,ended_at:seed.ended_at.clone(),end_local_date:seed.end_local_date.clone(),time_zone:seed.time_zone.clone()}
+    UsageEvent {session_id:seed.id.clone(),source_char_count:revision_character_count(source),capture_duration_ms:seed.capture_duration_ms,ended_at:seed.ended_at.clone(),end_local_date:seed.end_local_date.clone(),time_zone:seed.time_zone.clone()}
 }
 fn insert_output(tx:&Transaction<'_>,output:&OutputRevision) -> StoreResult<()> {
     let reference=output.writing_receipt.as_ref().and_then(|receipt|receipt.personalization.as_ref());
@@ -923,13 +1000,18 @@ fn insert_usage(tx:&Transaction<'_>,usage:&UsageEvent) -> StoreResult<()> {
 }
 fn scalar_range(text:&str,start:usize,end:usize) -> StoreResult<(usize,usize)> {
     if start>end {return Err(invalid("range start exceeds end"));}
-    let mut boundaries=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();boundaries.push(text.len());
-    match (boundaries.get(start),boundaries.get(end)) { (Some(start),Some(end)) => Ok((*start,*end)),_ => Err(invalid("Unicode scalar range exceeds text")) }
+    let mut boundaries = text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len()));
+    let out_of_bounds = || invalid("Unicode scalar range exceeds text");
+    let from = boundaries.nth(start).ok_or_else(out_of_bounds)?;
+    let to = if start == end { from } else { boundaries.nth(end - start - 1).ok_or_else(out_of_bounds)? };
+    Ok((from, to))
 }
 fn summary(detail:&HistoryDetail) -> HistorySummary {
     let text=detail.output.as_ref().map(OutputRevision::text).unwrap_or_else(||detail.source.text());
     let title=text.lines().find(|line|!line.trim().is_empty()).unwrap_or("").chars().take(40).collect();
-    let preview=text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+    let preview = text.split_whitespace().enumerate()
+        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()))
+        .take(160).collect();
     let mode=detail.output.as_ref().map(|o|&o.mode_snapshot).unwrap_or(&detail.session.seed.mode_snapshot);
-    HistorySummary {session_id:detail.session.seed.id.clone(),title,preview,ended_at:detail.session.seed.ended_at.clone(),end_local_date:detail.session.seed.end_local_date.clone(),mode_id:mode.mode_id.clone(),mode_name:mode.name.clone(),resolved_mode:detail.output.as_ref().map(|o|o.resolved_mode),rewrite_fallback:detail.output.as_ref().and_then(|o|o.rewrite_fallback),rewrite_recovery:detail.output.as_ref().and_then(|o|o.rewrite_recovery),current_revision_id:detail.session.current_output_id.clone(),source_revision_id:detail.session.current_source_id.clone(),status:detail.session.status,source_char_count:source_character_count(&detail.source.text()),capture_duration_ms:detail.session.seed.capture_duration_ms}
+    HistorySummary {session_id:detail.session.seed.id.clone(),title,preview,ended_at:detail.session.seed.ended_at.clone(),end_local_date:detail.session.seed.end_local_date.clone(),mode_id:mode.mode_id.clone(),mode_name:mode.name.clone(),resolved_mode:detail.output.as_ref().map(|o|o.resolved_mode),rewrite_fallback:detail.output.as_ref().and_then(|o|o.rewrite_fallback),rewrite_recovery:detail.output.as_ref().and_then(|o|o.rewrite_recovery),current_revision_id:detail.session.current_output_id.clone(),source_revision_id:detail.session.current_source_id.clone(),status:detail.session.status,source_char_count:revision_character_count(&detail.source),capture_duration_ms:detail.session.seed.capture_duration_ms}
 }

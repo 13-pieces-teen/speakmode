@@ -112,12 +112,14 @@ fn personalization_delete_removes_reference_payload_and_never_revives_old_identi
         store.checkpoint_source(seed("personalized",StoragePolicy::History),source("personalized")).unwrap();
         let mut next=output("personalized");next.writing_receipt=Some(super::writing_context::WritingReceipt{scene:AppWritingScene::Technical,language:DraftLanguage::AsSpoken,context_used:false,contract_version:"personalization-v1".into(),personalization:saved.freeze(AppWritingScene::Technical)});output_id=next.id.clone();
         store.commit_ready(next.clone()).unwrap();assert_eq!(store.get_output(&output_id).unwrap(),next);
+        assert_eq!(store.history_get("personalized").unwrap().output.unwrap(), next);
         let raw:String=store.test_connection().query_row("SELECT data FROM outputs WHERE id=?1",[&output_id],|row|row.get(0)).unwrap();
         assert!(!raw.contains("只有本机画像详情中的特有背景"));assert!(!raw.contains("连续叙述按话题分段"));assert!(!raw.contains("软件开发"));
         assert_eq!(store.test_connection().query_row("SELECT COUNT(*) FROM personalization_references",[],|row|row.get::<_,u64>(0)).unwrap(),1);
         let mut without=saved.clone();without.profiles.clear();without.active_profile_id=None;let removed=store.save_personalization(without,2).unwrap();
         assert_eq!(store.test_connection().query_row("SELECT COUNT(*) FROM personalization_references",[],|row|row.get::<_,u64>(0)).unwrap(),0);
         let reference=store.get_output(&output_id).unwrap().writing_receipt.unwrap().personalization.unwrap();assert!(reference.reference_cleared);assert_eq!(reference.profile_id.as_deref(),Some("developer"));assert_eq!(reference.version,saved.version);assert!(reference.background.is_none());assert!(reference.rules.is_empty());
+        assert_eq!(store.history_get("personalized").unwrap().output.unwrap().writing_receipt.unwrap().personalization.unwrap(), reference);
         let mut resurrect=saved;resurrect.version=removed.version;assert!(matches!(store.save_personalization(resurrect,removed.version),Err(StoreError::Invalid(_))));
         assert_eq!(store.get_source("source-personalized").unwrap(),source("personalized"));
     }
@@ -324,6 +326,35 @@ fn dictionary_survives_reopen_edit_and_delete_keep_stable_identity() {
     let deleted=store.delete_dictionary_entry(&first.id,edited.version).unwrap();assert_eq!(deleted.version,4);
     assert_eq!(deleted.entries.iter().map(|entry|entry.term.as_str()).collect::<Vec<_>>(),["PolyU"]);
     drop(store);assert_eq!(Store::open(&file).unwrap().dictionary().unwrap(),deleted);fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn dictionary_changes_write_only_the_affected_terms_and_return_sorted_snapshots() {
+    let mut store = Store::in_memory().unwrap();
+    let initial = store.import_dictionary(vec!["Beta".into(), "Zulu".into()], 1).unwrap();
+    let beta_id = initial.entries[0].id.clone();
+    store.test_connection().execute_batch("
+        CREATE TRIGGER retain_existing BEFORE DELETE ON dictionary_entries
+        WHEN OLD.term='Zulu' BEGIN SELECT RAISE(ABORT,'unrelated delete'); END;
+        CREATE TRIGGER avoid_reinsertion BEFORE INSERT ON dictionary_entries
+        WHEN NEW.term='Zulu' BEGIN SELECT RAISE(ABORT,'unrelated insert'); END;
+        CREATE TRIGGER retain_unchanged BEFORE UPDATE ON dictionary_entries
+        WHEN OLD.term='Zulu' BEGIN SELECT RAISE(ABORT,'unrelated update'); END;
+    ").unwrap();
+    let imported = store.import_dictionary(vec!["Alpha".into(), "zulu".into()], initial.version).unwrap();
+    assert_eq!(imported, store.dictionary().unwrap());
+    let edited = store.save_dictionary_entry(DictionaryDraft {
+        id: Some(beta_id.clone()), term: "Aardvark".into(),
+    }, imported.version).unwrap();
+    assert_eq!(edited.entries[0].id, beta_id);
+    assert_eq!(edited, store.dictionary().unwrap());
+    let deleted = store.delete_dictionary_entry(&beta_id, edited.version).unwrap();
+    assert_eq!(deleted, store.dictionary().unwrap());
+    ready(&mut store, "dict-edit", StoragePolicy::History);
+    let receipt = store.correct_term("dict-edit", "output-dict-edit", term_patch(), Some(deleted.version), "now").unwrap();
+    let persisted = store.dictionary().unwrap();
+    assert_eq!(receipt.dictionary.as_ref(), Some(&persisted));
+    assert_eq!(persisted.entries.iter().map(|e| e.term.as_str()).collect::<Vec<_>>(), ["Alpha", "SpeakMode", "Zulu"]);
 }
 
 #[test]
@@ -567,6 +598,13 @@ fn restoring_unicode_scalar_range_only_changes_selected_block_and_retains_other_
     let src=source("s1");let original=&src.items[0].text;let start=original.chars().position(|c|c=='不').unwrap();
     let detail=store.restore_output("s1",&edited.id,RestorePatch{block_id:"block-1".into(),start:1,end:6,source_selections:vec![SourceSelection{item_id:"item-s1-1".into(),start,end:start+5}]},"later").unwrap();let restored=detail.output.unwrap();assert_eq!(restored.blocks[0].text,"🙂不要订机票，Hello。");assert_eq!(restored.blocks[1],initial.blocks[1]);assert_eq!(detail.source,src);
     assert!(store.restore_output("s1",&restored.id,RestorePatch{block_id:"block-1".into(),start:0,end:999,source_selections:vec![SourceSelection{item_id:"item-s1-1".into(),start:0,end:1}]},"later").is_err());
+    let at_end = restored.blocks[0].text.chars().count();
+    let source_end = original.chars().count();
+    let appended = store.restore_output("s1", &restored.id, RestorePatch {
+        block_id: "block-1".into(), start: at_end, end: at_end,
+        source_selections: vec![SourceSelection { item_id: "item-s1-1".into(), start: source_end - 1, end: source_end }],
+    }, "later").unwrap();
+    assert_eq!(appended.output.unwrap().blocks[0].text, "🙂不要订机票，Hello。🙂");
 }
 #[test]
 fn persistent_one_level_undo_survives_restart_and_cannot_undo_twice() {
@@ -574,11 +612,70 @@ fn persistent_one_level_undo_survives_restart_and_cannot_undo_twice() {
     {let mut store=Store::open(&path).unwrap();let initial=ready(&mut store,"s1",StoragePolicy::History).output.unwrap();let mut blocks=initial.blocks.clone();blocks[0].text="手改".into();edited_id=store.edit_output("s1",&initial.id,blocks,"now").unwrap().output.unwrap().id;}
     let mut store=Store::open(&path).unwrap();let undone=store.undo_output("s1",&edited_id,"later").unwrap();assert_eq!(undone.output.as_ref().unwrap().blocks,output("s1").blocks);assert!(!undone.can_undo);assert!(matches!(store.undo_output("s1",&undone.output.unwrap().id,"later"),Err(StoreError::UndoUnavailable)));drop(store);fs::remove_file(path).unwrap();
 }
+#[path = "history_search_tests.rs"]
+mod history_search_tests;
+
 #[test]
 fn search_is_literal_paginated_and_includes_source_without_injecting_sql() {
     let mut store=Store::in_memory().unwrap();for name in ["s1","s2","s3"] {ready(&mut store,name,StoragePolicy::History);}
     let page=store.history_list("HELLO",0,2).unwrap();assert_eq!(page.total,3);assert_eq!(page.items.len(),2);assert_eq!(page.next_cursor,Some(2));assert_eq!(store.history_list("",2,2).unwrap().items.len(),1);assert_eq!(store.history_list("%' OR 1=1 --",0,50).unwrap().total,0);
 }
+#[test]
+fn history_pages_keep_source_only_records_and_isolate_temporary_outputs() {
+    let mut store = Store::in_memory().unwrap();
+    let persisted = ready(&mut store, "a", StoragePolicy::History);
+    store.checkpoint_source(seed("b", StoragePolicy::History), source("b")).unwrap();
+    store.recover_after_restart().unwrap();
+    store.checkpoint_source(seed("c", StoragePolicy::History), source("c")).unwrap();
+    // Even an accidental revision ID collision must never surface a temporary
+    // body in persistent history.
+    store.checkpoint_source(seed("private", StoragePolicy::MemoryOnly), source("private")).unwrap();
+    let mut private = output("private");
+    private.id = "output-a".into();
+    private.blocks[0].text = "temporary body".into();
+    store.commit_ready(private).unwrap();
+    assert_eq!(store.history_get("a").unwrap(), persisted);
+
+    let first = store.history_list("  ", 0, 2).unwrap();
+    assert_eq!((first.total, first.next_cursor), (3, Some(2)));
+    assert_eq!(first.items[0].session_id, "c");
+    assert_eq!(first.items[0].status, StoredSessionStatus::Checkpointed);
+    assert_eq!(first.items[1].session_id, "b");
+    assert_eq!(first.items[1].status, StoredSessionStatus::Interrupted);
+    assert!(first.items[1].current_revision_id.is_none());
+    assert!(first.items[1].title.starts_with("如果会议"));
+    let last = store.history_list("ＨＥＬＬＯ", 2, 2).unwrap();
+    assert_eq!((last.total, last.next_cursor, last.items.len()), (3, None, 1));
+    assert_eq!(last.items[0].session_id, "a");
+    assert!(last.items[0].title.starts_with("会议未确认"));
+    assert_eq!(last.items[0].source_char_count, super::store::source_character_count(&persisted.source.text()));
+}
+
+#[test]
+fn history_preview_collapses_whitespace_and_limits_unicode_scalars() {
+    let mut store = Store::in_memory().unwrap();
+    store.checkpoint_source(seed("long", StoragePolicy::History), source("long")).unwrap();
+    let mut next = output("long");
+    next.blocks[0].text = format!("\n  \t\r\n首行\t  结尾\u{3000}\n{}", "🙂 测试  ".repeat(250));
+    let expected = next.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    store.commit_ready(next).unwrap();
+    let page = store.history_list("", 0, 10).unwrap();
+    assert_eq!(page.items[0].title, "首行\t  结尾\u{3000}");
+    assert_eq!(page.items[0].preview, expected.chars().take(160).collect::<String>());
+}
+
+#[test]
+fn history_dangling_or_cross_session_pointers_do_not_hide_or_substitute_records() {
+    let mut store = Store::in_memory().unwrap();
+    ready(&mut store, "a", StoragePolicy::History);
+    ready(&mut store, "b", StoragePolicy::History);
+    for id in ["missing", "output-b"] {
+        store.test_connection().execute("UPDATE sessions SET output_id=?1 WHERE id='a'", [id]).unwrap();
+        assert!(matches!(store.history_get("a"), Err(StoreError::NotFound)));
+        assert!(matches!(store.history_list("", 0, 50), Err(StoreError::NotFound)));
+    }
+}
+
 #[test]
 fn delete_history_keeps_usage_and_delivery_and_prevents_late_recreation() {
     let mut store=Store::in_memory().unwrap();ready(&mut store,"s1",StoragePolicy::History);store.prepare_delivery(delivery("s1")).unwrap();store.delete_history("s1").unwrap();assert_eq!(store.history_list("",0,20).unwrap().total,0);assert!(store.get_source("source-s1").is_err());assert!(store.get_output("output-s1").is_err());assert!(store.delivery_attempt("delivery-s1").is_ok());assert_eq!(store.usage_today("2026-10-04").unwrap().count,1);assert!(matches!(store.checkpoint_source(seed("s1",StoragePolicy::History),source("s1")),Err(StoreError::Cancelled)));

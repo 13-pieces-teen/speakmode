@@ -35,7 +35,7 @@ impl AppHub {
             }
             s.source.as_ref().map(SourceRevision::text).unwrap_or_else(||s.captions.iter().map(|item|item.text.as_str()).collect::<Vec<_>>().join("\n"))
         } else {
-            if s.phase!=SessionPhase::Ready||!s.view().worker_released {
+            if s.phase!=SessionPhase::Ready||!s.resources_released() {
                 return Err(ApiError::new("result_not_ready","result","请等待本次成稿和发送流程结束").for_session(id,generation));
             }
             let output=s.output.as_ref().ok_or_else(||ApiError::new("no_output","result","当前没有可复制的成稿").for_session(id,generation))?;

@@ -152,6 +152,7 @@ pub struct AppHub {
     settings_io:Mutex<()>,
     subscribers:Mutex<HashMap<String,EventSink>>,
     publication:Mutex<()>,
+    stop_context_changed: tokio::sync::Notify,
     pub(crate) native_io:Mutex<()>,
     pub(crate) lifecycle_epoch:std::sync::atomic::AtomicU64,
     pub(crate) capture_available:std::sync::atomic::AtomicBool,
@@ -271,7 +272,7 @@ impl AppHub {
         let db=DbClient::open(data_dir.join("speakmode.sqlite"))?;
         let config=db.snapshot().provider_config;
         let keys=CredentialAvailability::read(&config);let key_configured=keys.asr&&keys.rewrite;
-        Ok(Arc::new(Self{diagnostics:diagnostics::DiagnosticsRecorder::default(),inner:Mutex::new(Inner{onboarding:OnboardingRuntime::default(),guards:HashMap::new(),sequence:0,main_result_request:None,active:None,recoveries:Vec::new(),candidate:None,preview:None,preview_sources:HashMap::new(),personalization_workers:HashMap::new(),personalization_revocations:HashMap::new(),shortcut_capture:None,capture_commit_guard:None,used_operation_ids:HashSet::new(),cancelled_operation_ids:HashSet::new(),auxiliary_workers:HashMap::new(),key_configured,asr_key_configured:keys.asr,rewrite_key_configured:keys.rewrite,requests:HashMap::new(),request_order:VecDeque::new(),settings_pending:None,update_shutdown_started:false,update_readers:0}),db,db_command_workers:std::sync::atomic::AtomicUsize::new(0),settings_io:Mutex::new(()),subscribers:Mutex::new(HashMap::new()),publication:Mutex::new(()),native_io:Mutex::new(()),lifecycle_epoch:std::sync::atomic::AtomicU64::new(0),capture_available:std::sync::atomic::AtomicBool::new(true),quitting:std::sync::atomic::AtomicBool::new(false),shortcut_capture_available:std::sync::atomic::AtomicBool::new(true),shortcut_focus_epoch:std::sync::atomic::AtomicU64::new(0),shortcut_io:Mutex::new(()),data_dir,hooks:Mutex::new(None),native_actions:Mutex::new(None),recorder_dismiss_control:Mutex::new(None),recorder_control:Mutex::new(None),stop_target_control:Mutex::new(None)}))
+        Ok(Arc::new(Self{diagnostics:diagnostics::DiagnosticsRecorder::default(),inner:Mutex::new(Inner{onboarding:OnboardingRuntime::default(),guards:HashMap::new(),sequence:0,main_result_request:None,active:None,recoveries:Vec::new(),candidate:None,preview:None,preview_sources:HashMap::new(),personalization_workers:HashMap::new(),personalization_revocations:HashMap::new(),shortcut_capture:None,capture_commit_guard:None,used_operation_ids:HashSet::new(),cancelled_operation_ids:HashSet::new(),auxiliary_workers:HashMap::new(),key_configured,asr_key_configured:keys.asr,rewrite_key_configured:keys.rewrite,requests:HashMap::new(),request_order:VecDeque::new(),settings_pending:None,update_shutdown_started:false,update_readers:0}),db,db_command_workers:std::sync::atomic::AtomicUsize::new(0),settings_io:Mutex::new(()),subscribers:Mutex::new(HashMap::new()),publication:Mutex::new(()),stop_context_changed:tokio::sync::Notify::new(),native_io:Mutex::new(()),lifecycle_epoch:std::sync::atomic::AtomicU64::new(0),capture_available:std::sync::atomic::AtomicBool::new(true),quitting:std::sync::atomic::AtomicBool::new(false),shortcut_capture_available:std::sync::atomic::AtomicBool::new(true),shortcut_focus_epoch:std::sync::atomic::AtomicU64::new(0),shortcut_io:Mutex::new(()),data_dir,hooks:Mutex::new(None),native_actions:Mutex::new(None),recorder_dismiss_control:Mutex::new(None),recorder_control:Mutex::new(None),stop_target_control:Mutex::new(None)}))
     }
     pub fn set_native_actions(&self,actions:Arc<dyn Fn(&str,bool)->Result<()>+Send+Sync>){*self.native_actions.lock().unwrap()=Some(actions);}
     pub fn set_recorder_dismiss_control(&self,control:Arc<dyn Fn(String,u64)->Result<()>+Send+Sync>){*self.recorder_dismiss_control.lock().unwrap()=Some(control);}
@@ -292,29 +293,82 @@ impl AppHub {
         let _ordered=self.publication.lock().unwrap();
         let (sequence,session_id,generation)={let mut i=self.inner.lock().unwrap();if kind!="level" {i.sequence+=1;}(i.sequence,i.active.as_ref().map(|s|s.id.clone()),i.active.as_ref().map(|s|s.generation))};
         let event=AppEvent{sequence:if kind=="level"{0}else{sequence},kind:kind.into(),payload,session_id,generation};
-        let sinks=self.subscribers.lock().unwrap().values().cloned().collect::<Vec<_>>();
-        for sink in sinks{sink(event.clone());}
+        self.dispatch_event(event);
+    }
+    // The publication lock preserves order. Do not hold the subscriber or session
+    // lock while calling IPC. Move the payload to the last listener.
+    fn dispatch_event(&self, event: AppEvent) {
+        let (main, recorder) = {
+            let sinks = self.subscribers.lock().unwrap();
+            (sinks.get("main").cloned(), sinks.get("recording").cloned())
+        };
+        match (main, recorder) {
+            (Some(main), Some(recorder)) => { recorder(event.clone()); main(event); }
+            (Some(sink), None) | (None, Some(sink)) => sink(event),
+            (None, None) => {}
+        }
     }
     pub(crate) fn changed(&self){self.publish("changed",Value::Null);}
-    pub(crate) fn publish_session(&self){
-        let _ordered=self.publication.lock().unwrap();
-        let event={let mut i=self.inner.lock().unwrap();i.sequence+=1;AppEvent{sequence:i.sequence,kind:"session".into(),payload:i.active.as_ref().map(|s|serde_json::to_value(s.view()).unwrap()).unwrap_or(Value::Null),session_id:i.active.as_ref().map(|s|s.id.clone()),generation:i.active.as_ref().map(|s|s.generation)}};
-        let sinks=self.subscribers.lock().unwrap().values().cloned().collect::<Vec<_>>();for sink in sinks{sink(event.clone());}
+    pub(crate) fn publish_session(&self) {
+        let _ordered = self.publication.lock().unwrap();
+        let (sequence, session) = {
+            let mut i = self.inner.lock().unwrap();
+            i.sequence += 1;
+            (i.sequence, i.active.as_mut().map(|s| s.event_view()))
+        };
+        let event = AppEvent {
+            sequence, kind: "session".into(),
+            payload: serde_json::to_value(&session).unwrap(),
+            session_id: session.as_ref().map(|s| s.id.clone()),
+            generation: session.as_ref().map(|s| s.generation),
+        };
+        self.dispatch_event(event);
+    }
+    fn provider_status(config: &ProviderConfig, keys: CredentialAvailability) -> Result<Value> {
+        let configuration = cloud::endpoints(config);
+        let configured = configuration.is_ok() && keys.asr && keys.rewrite;
+        let mut provider = wire(ProviderStatus {
+            config: config.clone(), configured, credential_configured: keys.asr && keys.rewrite,
+            asr_credential_configured: keys.asr, rewrite_credential_configured: keys.rewrite,
+            status: if configured { "configuredUnverified" } else { "unconfigured" }.into(),
+            message: configuration.err().map(|error| error.message),
+        })?;
+        provider["modelCatalog"] = wire(cloud::models::catalog_for(config))?;
+        provider["providerCatalog"] = wire(cloud::models::providers())?;
+        Ok(provider)
     }
     pub fn snapshot(&self,window:&str)->Result<Value> {
-        let mut i=self.inner.lock().unwrap();
+        if !matches!(window,"recording"|"main"){return Err(ApiError::new("forbidden","ipc","窗口无访问权限"));}
+        let mut i = self.inner.lock().unwrap();
         i.expire_audio_caches(&self.db);
-        let cache=self.db.snapshot();
-        let mut modes=cache.modes;
-        if window=="recording" {for m in &mut modes{m.rules.clear();}return Ok(json!({"sequence":i.sequence,"session":i.active.as_ref().map(|s|s.view()),"modes":modes,"recorderCaptionsEnabled":cache.preferences.recorder_captions_enabled}));}
-        if window!="main"{return Err(ApiError::new("forbidden","ipc","窗口无访问权限"));}
-        let config=cache.provider_config;
-        let configuration=cloud::endpoints(&config);let valid=configuration.is_ok();
-        let model_catalog=cloud::models::catalog_for(&config);
-        let mut provider=wire(ProviderStatus{config,configured:valid&&i.key_configured,credential_configured:i.key_configured,asr_credential_configured:i.asr_key_configured,rewrite_credential_configured:i.rewrite_key_configured,status:if valid&&i.key_configured{"configuredUnverified"}else{"unconfigured"}.into(),message:configuration.err().map(|error|error.message)})?;
-        provider["modelCatalog"]=wire(model_catalog)?;
-        provider["providerCatalog"]=wire(cloud::models::providers())?;
-        Ok(json!({"sequence":i.sequence,"mainResultRequest":i.main_result_request,"dbRevision":cache.revision,"storage":{"pending":self.db.outstanding(),"ownerReleased":self.db.owner_released(),"cacheError":self.db.cache_error().map(|e|e.code())},"onboarding":{"progress":cache.onboarding,"active":i.onboarding.active,"shortcutPresses":i.onboarding.shortcut_presses},"preferences":cache.preferences,"modes":modes,"dictionary":cache.dictionary,"usage":cache.usage,"provider":provider,"session":i.active.as_ref().map(|s|s.view()),"recovery":i.recoveries.first().and_then(|s|s.recovery_view()),"recoveries":i.recoveries.iter().filter_map(|s|s.recovery_view()).collect::<Vec<_>>(),"temporaryResult":cache.temporary_result,"capabilities":{"recording":true,"streamingAsr":true,"customModes":true,"dictionary":true,"history":true,"nativeDelivery":true}}))
+        let cache = self.db.shared_snapshot();
+        let sequence = i.sequence;
+        let session = i.active.as_ref().map(|s| s.view());
+        if window == "recording" {
+            drop(i);
+            let mut modes = cache.modes.clone();
+            for m in &mut modes { m.rules.clear(); }
+            return Ok(json!({"sequence":sequence, "session":session, "modes":modes,
+                "recorderCaptionsEnabled":cache.preferences.recorder_captions_enabled}));
+        }
+        let main_result = i.main_result_request.clone();
+        let keys = CredentialAvailability { asr: i.asr_key_configured, rewrite: i.rewrite_key_configured };
+        let onboarding = (i.onboarding.active, i.onboarding.shortcut_presses);
+        let recoveries = i.recoveries.iter().filter_map(|s|s.recovery_view()).collect::<Vec<_>>();
+        drop(i);
+        let mut result = json!({
+            "sequence":sequence, "mainResultRequest":main_result, "dbRevision":cache.revision,
+            "storage":{"pending":self.db.outstanding(),"ownerReleased":self.db.owner_released(),
+                "cacheError":self.db.cache_error().map(|e|e.code())},
+            "onboarding":{"progress":cache.onboarding,"active":onboarding.0,"shortcutPresses":onboarding.1},
+            "preferences":cache.preferences,"modes":cache.modes,"dictionary":cache.dictionary,"usage":cache.usage,
+            "session":session,"recovery":recoveries.first(),"temporaryResult":cache.temporary_result,
+            "capabilities":{"recording":true,"streamingAsr":true,"customModes":true,"dictionary":true,
+                "history":true,"nativeDelivery":true}
+        });
+        result["recoveries"] = Value::Array(recoveries);
+        result["provider"] = Self::provider_status(&cache.provider_config, keys)?;
+        Ok(result)
     }
 
     pub async fn command(self:&Arc<Self>,window:&str,request:CommandRequest)->Result<Value> {
@@ -424,10 +478,10 @@ impl AppHub {
                 return self.caption_rendered(&p);
             },
             "onboarding.open"|"onboarding.step"|"onboarding.acceptLesson"|"onboarding.dismiss"|"onboarding.finish"=>self.onboarding_command(&request.name,&p).await,
-            "preferences.get"=>wire(self.db.snapshot().preferences),
+            "preferences.get"=>wire(&self.db.shared_snapshot().preferences),
             "preferences.update" | "preferences.reset"=>self.update_preferences(&p,request.name.ends_with("reset")).await,
-            "mode.list"=>wire(self.db.snapshot().modes),
-            "dictionary.list"=>wire(self.db.snapshot().dictionary),
+            "mode.list"=>wire(&self.db.shared_snapshot().modes),
+            "dictionary.list"=>wire(&self.db.shared_snapshot().dictionary),
             "dictionary.save"=>self.dictionary_write(DbCommand::SaveDictionary{draft:parse(p["draft"].clone())?,expected_version:number(&p,"expectedVersion")?}).await,
             "dictionary.import"=>self.dictionary_write(DbCommand::ImportDictionary{terms:parse(p["terms"].clone())?,expected_version:number(&p,"expectedVersion")?}).await,
             "dictionary.importTypeless"=>self.import_typeless_dictionary(number(&p,"expectedVersion")?).await,
@@ -437,7 +491,13 @@ impl AppHub {
             "mode.setDefault"=>db_wire(self.db_write(DbCommand::SetDefaultMode{id:text(&p,"modeId")?.into(),expected_version:number(&p,"expectedVersion")?},self.operation_guard(),DbPriority::Normal).await?),
             "mode.preview"=>self.preview(p).await,
             "mode.cancelPreview"=>self.cancel_preview(&p),
-            "provider.status"=>Ok(self.snapshot("main")?["provider"].clone()),
+            "provider.status"=>{
+                let i = self.inner.lock().unwrap();
+                let config = self.db.shared_snapshot().provider_config.clone();
+                let keys = CredentialAvailability { asr: i.asr_key_configured, rewrite: i.rewrite_key_configured };
+                drop(i);
+                Self::provider_status(&config, keys)
+            },
             "provider.configure"=>{
                 let config:ProviderConfig=parse(p.get("config").cloned().unwrap_or(p.clone()))?;cloud::endpoints(&config)?;
                 let expected=p.get("expectedVersion").and_then(Value::as_u64).unwrap_or(config.version);let _reservation=self.reserve_settings()?;
@@ -446,7 +506,7 @@ impl AppHub {
             },
             "credential.status"=>{let i=self.inner.lock().unwrap();Ok(json!({"configured":i.key_configured,"asrCredentialConfigured":i.asr_key_configured,"rewriteCredentialConfigured":i.rewrite_key_configured}))},
             "credential.set"|"credential.delete"=>{
-                let _reservation=self.reserve_settings()?;let config=self.db.snapshot().provider_config;
+                let _reservation=self.reserve_settings()?;let config=self.db.shared_snapshot().provider_config.clone();
                 if number(&p,"expectedProviderVersion")?!=config.version{return Err(ApiError::new("revisionConflict","credentials","服务配置已变化，请重新核对 Key 所属地域与空间"));}
                 let stage=credential_stage(&p,&config)?;
                 let delete=request.name=="credential.delete";let secret=if delete{None}else{Some(text(&p,"secret")?.to_owned())};let hub=Arc::clone(self);
@@ -566,7 +626,7 @@ impl AppHub {
     }
 
     async fn update_preferences(self:&Arc<Self>,p:&Value,reset:bool)->Result<Value> {
-        let old=self.db.snapshot().preferences;let expected=number(p,"expectedVersion")?;
+        let old=self.db.shared_snapshot().preferences.clone();let expected=number(p,"expectedVersion")?;
         if old.version!=expected{return Err(ApiError::new("revisionConflict","preferences","设置已变化，请重新读取"));}
         let next:Preferences=if reset{Preferences::default()}else{let mut merged=serde_json::to_value(&old).unwrap();let patch=p.get("patch").unwrap_or(p);if let Some(obj)=patch.as_object(){for(k,v)in obj{if !matches!(k.as_str(),"expectedVersion"|"requestId"|"captureId"){merged[k]=v.clone();}}}parse(merged)?};
         next.app_writing.validate().map_err(|message|ApiError::new("invalid_app_writing","preferences",message))?;
@@ -574,7 +634,7 @@ impl AppHub {
         let reservation=Uuid::new_v4().to_string();let guard;
         {let mut i=self.inner.lock().unwrap();
             if i.settings_pending.is_some(){return Err(ApiError::new("settings_busy","preferences","正在保存设置，请稍候"));}
-            if self.db.snapshot().preferences.version!=expected{return Err(ApiError::new("revisionConflict","preferences","设置已变化，请重新读取"));}
+            if self.db.shared_snapshot().preferences.version!=expected{return Err(ApiError::new("revisionConflict","preferences","设置已变化，请重新读取"));}
             if next.shortcut!=old.shortcut {
                 let supplied=p.get("captureId").and_then(Value::as_str);
                 if (!reset&&supplied.is_none())||i.shortcut_capture.as_deref()!=supplied{return Err(ApiError::new("capture_expired","shortcut","快捷键录制已结束，请重新录制后保存"));}

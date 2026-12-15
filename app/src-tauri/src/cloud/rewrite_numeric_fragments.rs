@@ -131,6 +131,20 @@ pub(super) fn joined_boundaries(source: &SourceRevision) -> Vec<usize> {
         return Vec::new();
     }
     let mut selected = vec![false; source.items.len() - 1];
+    // Examine only the surroundings of actual seams. Merge overlapping
+    // windows so many small provider items do not rescan the same text.
+    let mut windows = prep.seams.iter().map(|seam| {
+        let (start, text) = nearby(&prep.text, seam.byte);
+        start..start + text.len()
+    }).peekable();
+    while let Some(mut window) = windows.next() {
+        while let Some(next) = windows.next_if(|next| next.start <= window.end) {
+            window.end = next.end;
+        }
+        for range in integrity::fragment_measure_ranges(&prep.text[window.clone()]) {
+            mark(&prep, &mut selected, window.start + range.start..window.start + range.end, |_| true);
+        }
+    }
     let mut seam_cursor = 0;
     let mut literal_cursor = 0;
     let mut consumed = 0;
@@ -246,6 +260,10 @@ mod tests {
             ["验证码零零，", "七。"],
             ["下午五点。", "零三开会。"],
             ["下午三点", "五分钟后开会。"],
+            ["预算至少三千，", "五百元。"],
+            ["等待三到", "。五分钟。"],
+            ["字段是 `预算至少三千", "元`。"],
+            ["原话是「三到", "五分钟」。"],
         ] {
             assert!(joined_boundaries(&source(&items)).is_empty(), "{items:?}");
         }

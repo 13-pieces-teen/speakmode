@@ -185,7 +185,7 @@ async fn actual_retry_asr_fixed_pcm_experiment() {
         let id=format!("fixed-retry-{}",run.spec.run_id);let hub=fixed_fixture_hub(&id,run.spec.base_mode).await.expect("legal isolated Mode fixture required");
         {let mut inner=hub.inner.lock().unwrap();let session=inner.active.as_mut().unwrap();
             session.config=prepared.config.clone();
-            session.dictionary=run.dictionary;session.cache=Some(run.pcm);session.cache_complete=true;session.cache_created=Some(Instant::now());
+            session.dictionary=run.dictionary;session.cache=Some(Arc::new(run.pcm));session.cache_complete=true;session.cache_created=Some(Instant::now());
             session.capture_duration_ms=run.spec.audio_samples*1000/16000;session.error=Some(ApiError::new("asr_incomplete","asr","synthetic failed cache fixture"));}
         let request=json!({"sessionId":id,"expectedGeneration":7,"failedAttemptId":format!("attempt-{id}")});let started=Instant::now();
         let outcome=tokio::time::timeout(Duration::from_secs(RUN_TIMEOUT_SECONDS),hub.retry_asr(&request)).await;

@@ -61,7 +61,7 @@ pub(super) fn automatic_context(context: Option<&WritingContext>) -> WritingCont
 }
 
 pub(super) fn automatic_wait(source: &SourceRevision) -> Duration {
-    Duration::from_secs(match source.text().chars().count() { 0..=800 => 30, 801..=3000 => 60, _ => 120 })
+    Duration::from_secs(match source.text_char_count() { 0..=800 => 30, 801..=3000 => 60, _ => 120 })
 }
 
 #[cfg(test)]

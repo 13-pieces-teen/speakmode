@@ -86,7 +86,7 @@ where F:FnMut(Option<WritingContext>,CancellationToken)->Fut,Fut:Future<Output=s
 
 impl AppHub {
     pub(super) fn personalization_get(&self)->Result<Value> {
-        let mut value=wire(self.db.snapshot().personalization)?;
+        let mut value=wire(&self.db.shared_snapshot().personalization)?;
         value["capability"]=json!({"supported":true,"protocol":"personalization-v1","modelQuality":"notEvaluated"});
         Ok(value)
     }
@@ -95,7 +95,7 @@ impl AppHub {
         let config:PersonalizationConfig=parse(p["config"].clone())?;
         config.validate().map_err(|code|ApiError::new(code,"personalization","画像字段无效或超出上限，请检查后保存"))?;
         let expected_version=number(p,"expectedVersion")?;
-        let old=self.db.snapshot().personalization;
+        let old=self.db.shared_snapshot().personalization.clone();
         if old.version!=expected_version{return Err(ApiError::new("revisionConflict","personalization","画像已变化，当前草稿仍保留，请重新读取"));}
         let value=self.db_write(DbCommand::SavePersonalization{config,expected_version},self.operation_guard(),DbPriority::Normal).await?;
         let DbValue::Personalization(saved)=value else{return Err(ApiError::new("storage_protocol","personalization","画像保存回执无效"));};

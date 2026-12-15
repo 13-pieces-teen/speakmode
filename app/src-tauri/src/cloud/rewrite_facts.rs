@@ -5,6 +5,8 @@
 
 #[path = "rewrite_english_numbers.rs"] mod english_numbers;
 
+#[path = "rewrite_facts_measures.rs"] pub(super) mod measures;
+
 #[derive(Debug)]
 pub(super) struct Fact {
     pub(super) key: String,
@@ -122,7 +124,8 @@ const UNITS: &[(&str, &str, u128)] = &[
     ("days", "day", 1), ("day", "day", 1), ("天", "day", 1), ("个月", "month", 1), ("月", "month", 1),
     ("months", "month", 1), ("month", "month", 1), ("years", "year", 1), ("year", "year", 1), ("年", "year", 1), ("日", "date-day", 1),
     ("gib", "gib", 1), ("mib", "mib", 1), ("kib", "kib", 1), ("gb", "gb", 1), ("mb", "mb", 1), ("kb", "kb", 1),
-    ("公斤", "kilogram", 1), ("千克", "kilogram", 1), ("kg", "kilogram", 1), ("米", "metre", 1),
+    ("公斤", "kilogram", 1), ("千克", "kilogram", 1), ("kg", "kilogram", 1),
+    ("公里", "metre", 1000), ("km", "metre", 1000), ("米", "metre", 1),
     ("摄氏度", "temperature-c", 1), ("℃", "temperature-c", 1), ("°C", "temperature-c", 1),
     ("华氏度", "temperature-f", 1), ("℉", "temperature-f", 1), ("°F", "temperature-f", 1),
     ("开尔文", "temperature-k", 1), ("kelvin", "temperature-k", 1),
@@ -301,6 +304,15 @@ fn shorthand_clock_context(text: &str, start: usize, end: usize) -> bool {
         || has_period && (terminal(event) || event.strip_prefix('到').is_some_and(terminal))
 }
 
+// 周三三点半 and 周三3:30 contain two adjacent numeric fields. Retain
+// the weekday as its own time anchor instead of consuming it as an hour digit.
+fn weekday_start(before: &str) -> Option<usize> {
+    let before = before.strip_suffix(['一', '二', '三', '四', '五', '六', '日', '天'])?;
+    let prefix = ["星期", "礼拜", "周"].iter().find_map(|word| before.strip_suffix(word))?;
+    Some(prefix.strip_suffix('个').unwrap_or(prefix)
+        .strip_suffix(['下', '上', '这', '本']).unwrap_or(prefix).len())
+}
+
 // Explicit hour/minute notation must precede the decimal scanner: 十点十分
 // otherwise becomes the invalid decimal 十点十 and both time fields disappear.
 // Support H点M分 / H:MM and context-bound H点M, retaining both fields as one fact.
@@ -308,6 +320,10 @@ fn shorthand_clock_context(text: &str, start: usize, end: usize) -> bool {
 // a clock boundary. This does not infer AM/PM or parse general Chinese prose.
 fn clock_fact(text: &str, start: usize) -> Option<Fact> {
     if text[..start].chars().next_back().is_some_and(|c| matches!(c, '第' | '这' | '那' | '每')) { return None; }
+    let start = match text[start..].chars().next()? {
+        c @ ('一' | '二' | '三' | '四' | '五' | '六') if weekday_start(&text[..start + c.len_utf8()]).is_some() => start + c.len_utf8(),
+        _ => start,
+    };
     let rest = &text[start..];
     let integer_len = |value: &str| value.chars().take_while(|c| c.is_ascii_digit() || chinese_digit(*c)).map(char::len_utf8).sum::<usize>();
     let hour_len = integer_len(rest);
@@ -318,12 +334,32 @@ fn clock_fact(text: &str, start: usize) -> Option<Fact> {
     let minute_len = integer_len(minute_text);
     let value = |raw: &str| if raw.bytes().all(|c| c.is_ascii_digit()) { raw.parse::<u64>().ok() } else { super::chinese_number(raw) };
     let hour = value(&rest[..hour_len])?;
+    if hour > 23 { return None; }
+    if let Some((suffix, minute)) = [
+        ("点半", 30), ("点一刻", 15), ("点三刻", 45), ("点1刻", 15), ("点3刻", 45), ("点钟", 0),
+    ].into_iter().find(|(suffix, _)| tail.starts_with(suffix)) {
+        let end = start + hour_len + suffix.len();
+        let (_, _, after) = clock_suffix(&text[end..]);
+        // A day period allows open-ended events (下午三点半提醒我). Without
+        // that cue, require a boundary or known event to exclude e.g. 一点半点.
+        let terminal = |s: &str| s.chars().next().is_none_or(super::is_separator);
+        if text[..start].chars().next_back().is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '负'))
+            || explicit_amount_label(text, start, end)
+            || after.starts_with(['点', '分', '个'])
+            || !(clock_prefix(text, start).1.is_some() || terminal(after) || after.strip_prefix('到').is_some_and(terminal)
+                || clock_event(after).is_some())
+        {
+            return None;
+        }
+        return Some(Fact { key: format!("clock:{hour}:{minute:02}"), start, end });
+    }
     if minute_len == 0 {
-        if colon || hour > 23 { return None; }
+        if colon { return None; }
         let period = clock_prefix(text, start).1.is_some();
         let (after, exact) = minute_text.strip_prefix('整').map_or((minute_text, false), |after| (after, true));
         let boundary = after.is_empty() || after.chars().next().is_some_and(|c| c.is_whitespace() || super::is_separator(c))
-            || after.starts_with(['前', '后']) || CLOCK_EVENTS.iter().any(|suffix| after.starts_with(suffix));
+            || after.starts_with(['前', '后']) || after.starts_with("左右")
+            || CLOCK_EVENTS.iter().any(|suffix| after.starts_with(suffix));
         if (!period && !exact) || !boundary { return None; }
         return Some(Fact { key: format!("clock:{hour}:00"), start,
             end: start + hour_len + '点'.len_utf8() + if exact { '整'.len_utf8() } else { 0 } });
@@ -346,7 +382,7 @@ fn clock_fact(text: &str, start: usize) -> Option<Fact> {
         0
     };
     let minute = value(&minute_text[..minute_len])?;
-    if hour > 23 || minute > 59 { return None; }
+    if minute > 59 { return None; }
     Some(Fact { key: format!("clock:{hour}:{minute:02}"), start,
         end: start + hour_len + (if colon { 1 } else { '点'.len_utf8() }) + minute_len + suffix_len })
 }
@@ -358,15 +394,12 @@ pub(super) fn fragment_clock_range(text: &str, start: usize) -> Option<(usize, u
         return None;
     }
     let fact = clock_fact(text, start)?;
-    let (left, period, _) = clock_prefix(text, start);
-    let left = if period.is_some() {
-        let before = text[..left].trim_end_matches(HORIZONTAL_SPACE);
-        ["今天", "明天", "后天", "昨天", "前天"].iter()
-            .find_map(|day| before.strip_suffix(day).map(str::len))
-            .unwrap_or(left)
-    } else {
-        left
-    };
+    let (left, _, _) = clock_prefix(text, fact.start);
+    let before = text[..left].trim_end_matches(HORIZONTAL_SPACE);
+    let left = ["今天", "明天", "后天", "昨天", "前天"].iter()
+        .find_map(|day| before.strip_suffix(day).map(str::len))
+        .or_else(|| weekday_start(before))
+        .unwrap_or(left);
     let (relation, approximate, after) = clock_suffix(&text[fact.end..]);
     let mut right = fact.end;
     if relation != ClockRelation::At || approximate {
@@ -382,6 +415,25 @@ pub(super) fn fragment_clock_range(text: &str, start: usize) -> Option<(usize, u
         }
     }
     Some((left, right))
+}
+
+// Both the scalar and shared-unit range scanners need the same numeric grammar.
+fn numeric_end(text: &str, mut offset: usize, c: char) -> usize {
+    let arabic = c.is_ascii_digit();
+    let mut seen_decimal_point = false;
+    offset += c.len_utf8();
+    while offset < text.len() {
+        let next = text[offset..].chars().next().unwrap();
+        let dot = arabic && next == '.' && text[offset + 1..].chars().next().is_some_and(|c| c.is_ascii_digit());
+        let group = arabic && next == ',' && grouped_suffix(&text[offset + 1..]);
+        let kilogram = !arabic && next == '千' && text[offset..].starts_with("千克");
+        let fractional_scale = seen_decimal_point && matches!(next, '千' | '万' | '亿');
+        if (arabic && next.is_ascii_digit()) || (!arabic && (chinese_digit(next) || next == '点') && !kilogram && !fractional_scale) || dot || group {
+            seen_decimal_point |= next == '点';
+            offset += next.len_utf8();
+        } else { break; }
+    }
+    offset
 }
 
 pub(super) fn extract(text: &str) -> Vec<Fact> {
@@ -417,16 +469,7 @@ pub(super) fn extract(text: &str) -> Vec<Fact> {
         }
         let start = percentage_start.unwrap_or(offset); let numeric_start = offset;
         let arabic = c.is_ascii_digit();
-        offset += c.len_utf8();
-        while offset < text.len() {
-            let next = text[offset..].chars().next().unwrap();
-            let dot = arabic && next == '.' && text[offset + 1..].chars().next().is_some_and(|c| c.is_ascii_digit());
-            let group = arabic && next == ',' && grouped_suffix(&text[offset + 1..]);
-            let kilogram = !arabic && next == '千' && text[offset..].starts_with("千克");
-            let fractional_scale = !arabic && text[numeric_start..offset].contains('点') && matches!(next, '千' | '万' | '亿');
-            if (arabic && next.is_ascii_digit()) || (!arabic && (chinese_digit(next) || next == '点') && !kilogram && !fractional_scale) || dot || group { offset += next.len_utf8(); }
-            else { break; }
-        }
+        offset = numeric_end(text, offset, c);
         let raw = &text[numeric_start..offset];
         let before = text[..start].trim_end();
         let previous = before.chars().next_back();
@@ -434,7 +477,10 @@ pub(super) fn extract(text: &str) -> Vec<Fact> {
         // Source list ordinals are structure, not asserted quantities. Keep
         // real following amounts (第1条预算3500元) available for extraction.
         if previous == Some('第') { continue; }
-        let version = raw.matches('.').count() >= 2 || before.ends_with("版本") || before.to_ascii_lowercase().ends_with("version")
+        // Compare only the fixed ASCII suffix. Copying and lowercasing the
+        // entire prefix for each value is quadratic on long, dense transcripts.
+        let version = raw.matches('.').nth(1).is_some() || before.ends_with("版本")
+            || before.get(before.len().saturating_sub("version".len())..).is_some_and(|s| s.eq_ignore_ascii_case("version"))
             || (previous.is_some_and(|c| c == 'v' || c == 'V') && before[..before.len() - 1].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric()));
         // Digits inside product identifiers such as Qwen3.8 are not quantities.
         // Only an adjacent letter joins an identifier. Trimming the preceding
@@ -464,13 +510,22 @@ pub(super) fn extract(text: &str) -> Vec<Fact> {
         } else if previous.is_some_and(|c| matches!(c, '¥' | '￥' | '$')) {
             unit = if previous == Some('$') { "usd" } else { "cny" };
         }
+        if unit == "scalar" {
+            if let Some((label, multiplier)) = measures::shared_unit(text, start, end) {
+                unit = label;
+                let Some(multiplier) = scale.checked_mul(multiplier) else { continue; };
+                scale = multiplier;
+            }
+        }
         if unit == "scalar" && !literals.peek().is_some_and(|literal|literal.start<=numeric_start&&numeric_start<literal.end)
             && explicit_amount_label(text,numeric_start,end) { unit = "amount"; }
         // A bare 一 in 一下/一般/唯一 is prose, not an asserted numeric fact.
         if !arabic && unit == "scalar" && !raw.chars().any(|c| matches!(c, '十' | '百' | '千' | '万' | '亿')) { continue; }
         if indefinite_article(before, raw, unit, &text[end..]) { offset = end; continue; }
         if let Some(value) = decimal(raw, scale) {
-            let negative = previous == Some('负') || (previous == Some('-') && before[..before.len() - 1].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric()));
+            let negative = previous == Some('负') || (previous == Some('-')
+                && before[..before.len() - 1].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+                && !result.last().is_some_and(|prior| measures::hyphen_after(text, prior, start, unit)));
             result.push(Fact { key: format!("{unit}:{}{value}", if negative { "-" } else { "" }), start, end });
             offset = end;
         }
@@ -581,8 +636,31 @@ mod clock_tests {
             "下午三点五。",
             "下午三点六十见。",
             "预算三点零五开始执行。",
+            "没有一点半点变化。",
+            "请记三点半个小时内回复。",
+            "这里只写第一点半。",
+            "预算三点半。",
+            "设备A3点半。",
+            "下午三点五刻。",
+            "二十四点半开会。",
         ] {
             assert!(extract(input).iter().all(|fact| !fact.key.starts_with("clock:")), "{input}");
+        }
+    }
+
+    #[test]
+    fn weekday_and_named_minutes_keep_distinct_source_ranges() {
+        for (input, field, expected) in [
+            ("下周一三点半开会。", "三点半", "clock:3:30"),
+            ("星期二十二点一刻见。", "十二点一刻", "clock:12:15"),
+            ("周三3:30开会。", "3:30", "clock:3:30"),
+            ("早上8点3刻提醒我。", "8点3刻", "clock:8:45"),
+            ("下午两点钟到达。", "两点钟", "clock:2:00"),
+        ] {
+            let facts = extract(input);
+            assert_eq!(facts.len(), 1, "{input}");
+            assert_eq!(facts[0].key, expected, "{input}");
+            assert_eq!(&input[facts[0].start..facts[0].end], field, "{input}");
         }
     }
 }
@@ -591,6 +669,12 @@ mod clock_tests {
 mod amount_tests {
     use super::*;
     fn amounts(text:&str)->Vec<String>{extract(text).into_iter().map(|fact|fact.key).filter(|key|key.starts_with("amount:")).collect()}
+    #[test]
+    fn dense_mixed_transcripts_keep_versions_and_decimal_scales() {
+        let text = "记录🙂 VeRsIoN 1.2，预算三点五万元，重量两千克。".repeat(128);
+        let keys = extract(&text).into_iter().map(|fact| fact.key).collect::<Vec<_>>();
+        assert_eq!(keys, ["version:1.2", "cny:35000", "kilogram:2"].repeat(128));
+    }
     #[test]
     fn explicit_unitless_amount_labels_keep_exact_values_and_original_ranges() {
         for text in ["预算三千", "预算是3000", "预算为 3,000", "金额：3000", "价格三千", "费用先3000", "The budget is 3000", "Budget: 3000", "The amount is 3000", "price 3000", "cost is 3000"] {

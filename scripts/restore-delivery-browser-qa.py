@@ -85,10 +85,13 @@ BRIDGE = r"""
    if(command!=='app_command')throw new Error('Blocked unexpected synthetic IPC: '+command);
    const {name,payload}=args.request;ledger.push({name,payload:copy(payload)});
    if(name==='state.snapshot')return copy(fixture.snapshot);
+   if(name==='update.status')return {currentVersion:'0.0.0-demo',state:'idle'};
    if(name==='audio.listDevices')return [];
+   if(name==='personalization.get')return {version:0,enabled:false,globalHabits:'',profiles:[]};
+   if(name==='usage.today')return {...copy(fixture.snapshot.usage),date:new Date().toLocaleDateString('sv-SE')};
    if(name==='history.list')return {items:[summary()],total:1,nextCursor:null};
    if(name==='history.get') {if(payload.sessionId!==fixture.detail.session.id)throw new Error('Unknown synthetic history ID');return copy(fixture.detail);}
-   if(name==='window.resizeRecorder'||name==='app.showMain')return null;
+   if(name==='window.resizeRecorder'||name==='app.showMain'||name==='window.dismissRecorder')return null;
    if(name==='result.copy')return null; // Ledger only: never touches the browser/native clipboard.
    if(name==='revision.restore') {
     const d=fixture.detail,o=d.output,p=payload.patch;
@@ -345,6 +348,7 @@ def main():
                     restored = page.evaluate("window.__speakmodeQA.detail.output.blocks")
                     page.locator(".history-current").scroll_into_view_if_needed()
                     screenshot(page, args.out / "02-restored-before-undo.png")
+                    page.get_by_text("更多操作与本次参考", exact=True).click()
                     page.get_by_role("button", name="撤销上次修改", exact=True).click()
                     expect(page.locator(".history-current")).to_contain_text("🙂进行测试。余下内容保持不变。")
                     assert "今天" not in page.locator(".history-current").inner_text()
@@ -413,35 +417,43 @@ def main():
                     return {"reopenedPreviewCount": 0, "sourceAndTargetReset": True}
                 run_case("06-comparison-close-reopen-clears-intent", close_reopen)
 
+                def recorder_actions(page):
+                    actions = [call for call in command_ledger(page) if call["name"] != "window.resizeRecorder"]
+                    for call in actions:
+                        # The bridge assigns a fresh request ID to each invocation.
+                        request_id = call["payload"].pop("requestId", None)
+                        assert isinstance(request_id, str) and request_id, call
+                    return actions
+
                 def unconfirmed(page):
-                    expect(page.get_by_text("输入已派发", exact=True)).to_be_visible()
-                    expect(page.get_by_text("请核对目标中的文本，应用不会自动重复输入。", exact=True)).to_be_visible()
-                    expect(page.get_by_role("button", name="查看成稿", exact=True)).to_be_enabled()
-                    before = len(command_ledger(page))
-                    page.get_by_role("button", name="查看成稿", exact=True).click()
-                    page.wait_for_function("window.__speakmodeQA.ledger.some(call=>call.name==='app.showMain')")
-                    delta = command_ledger(page)[before:]
-                    actions = [call for call in delta if call["name"] != "window.resizeRecorder"]
-                    assert [call["name"] for call in actions] == ["app.showMain"], actions
-                    assert not re.search("已粘贴|已成功输入|目标已收到|已插入", page.locator(".recorder-assembly").inner_text())
-                    assert all(call["name"] not in ("result.copy", "session.stop", "session.start", "rewrite.retry") for call in delta), delta
+                    expect(page.locator(".recorder-phase")).to_have_text("口述已结束")
+                    assert not re.search("已粘贴|已成功输入|已填入|目标已收到|已插入", page.locator(".recorder-assembly").inner_text())
+                    expect(page.get_by_role("button")).to_have_count(1)
+                    page.get_by_role("button", name="收起提示", exact=True).click()
+                    page.wait_for_function("window.__speakmodeQA.ledger.some(call=>call.name==='window.dismissRecorder')")
+                    actions = recorder_actions(page)
+                    assert actions == [{"name": "window.dismissRecorder", "payload": {
+                        "sessionId": "synthetic-session", "expectedGeneration": 1}}], actions
                     return {"actionCommands": actions, "hostReceiptClaimed": False, "automaticRetry": False}
-                run_case("07-unconfirmed-view-without-resend", unconfirmed, data=fixture("unconfirmed"), recorder=True)
+                run_case("07-unconfirmed-dismiss-without-resend", unconfirmed, data=fixture("unconfirmed"), recorder=True)
 
                 def pending(page):
-                    expect(page.get_by_text("正在发送到输入位置…", exact=True)).to_be_visible()
-                    expect(page.get_by_role("button", name="查看成稿", exact=True)).to_have_count(0)
+                    expect(page.locator(".recorder-phase")).to_have_text("正在完成")
+                    expect(page.get_by_role("button")).to_have_count(1)
                     expect(page.get_by_role("button", name="取消本次口述", exact=True)).to_be_disabled()
-                    expect(page.get_by_role("button", name="结束本次口述", exact=True)).to_be_disabled()
-                    expect(page.get_by_role("button", name=re.compile("复制|重试|再次|重发"))).to_have_count(0)
-                    return {"visibleResultAction": False, "stopAndCancelDisabled": True}
+                    assert not recorder_actions(page), command_ledger(page)
+                    return {"visibleResultAction": False, "stopVisible": False, "cancelDisabled": True}
                 for state in ("prepared", "dispatched"):
                     run_case(f"08-pending-{state}-no-competing-action", pending, data=fixture(state), recorder=True)
 
                 def admin_recorder(page):
-                    expect(page.get_by_text("目标应用以管理员权限运行，本次未自动输入。成稿已保留，请查看成稿后手动粘贴。", exact=True)).to_be_visible()
-                    page.get_by_role("button", name="查看成稿", exact=True).click()
+                    expect(page.get_by_text("目标应用以管理员权限运行，本次未自动输入。成稿已保留，可直接复制后手动粘贴。", exact=True)).to_be_visible()
+                    expect(page.get_by_role("button", name="复制文字", exact=True)).to_be_enabled()
+                    page.get_by_role("button", name="查看结果", exact=True).click()
                     page.wait_for_function("window.__speakmodeQA.ledger.some(call=>call.name==='app.showMain')")
+                    actions = recorder_actions(page)
+                    assert actions == [{"name": "app.showMain", "payload": {
+                        "sessionId": "synthetic-session", "expectedGeneration": 1, "currentResult": True}}], actions
                     assert not re.search("自动提权|以管理员身份运行|自动重试", page.locator(".recorder-assembly").inner_text())
                     return {"reason": "targetHigherIntegrity", "canViewOutput": True, "automaticElevation": False}
                 run_case("09-admin-target-recorder-view", admin_recorder, data=fixture("skipped", "targetHigherIntegrity"), recorder=True)

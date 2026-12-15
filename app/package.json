@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "check": "tsc --noEmit",
+    "test": "node --test --test-concurrency=4 \"../scripts/*-check.mjs\"",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "desktop:build": "tauri build --target x86_64-pc-windows-msvc"

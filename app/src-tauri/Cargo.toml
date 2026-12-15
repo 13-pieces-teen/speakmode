@@ -1,6 +1,6 @@
 [package]
 name = "speakmode"
-version = "0.2.49"
+version = "0.2.50"
 edition = "2024"
 publish = false
 description = "SpeakMode Windows voice input"

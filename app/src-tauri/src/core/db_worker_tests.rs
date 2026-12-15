@@ -770,6 +770,62 @@ async fn dictionary_cache_does_not_retain_deleted_words_when_an_unrelated_refres
 }
 
 #[tokio::test]
+async fn correction_publishes_dictionary_and_redacts_only_replaced_private_body_when_refresh_fails() {
+    for (policy, remember) in [
+        (StoragePolicy::MemoryOnly, true),
+        (StoragePolicy::MemoryOnly, false),
+        (StoragePolicy::History, true),
+    ] {
+        let h = Harness::new(options());
+        if policy == StoragePolicy::History {
+            ready(&h.db, "other", StoragePolicy::MemoryOnly, &guard("other")).await;
+        }
+        let gate = guard("correct");
+        ready(&h.db, "correct", policy, &gate).await;
+        invoke(&h.db, DbCommand::TestExecuteBatch {
+            sql: "ALTER TABLE preferences RENAME TO unavailable_preferences;".into(),
+        }, None).await.unwrap();
+        let before = h.db.shared_snapshot();
+        let command = DbCommand::CorrectTerm {
+            session_id: "correct".into(),
+            expected_current_revision_id: "output-correct".into(),
+            patch: CorrectionPatch {
+                block_id: "block-1".into(), start: 0, end: 2,
+                expected_text: "会议".into(), replacement: "SpeakMode".into(),
+            },
+            expected_dictionary_version: remember.then_some(1),
+            created_at: "now".into(),
+        };
+        let DbValue::Correction(receipt) = invoke(&h.db, command, Some(&gate.operation())).await.unwrap()
+            else { panic!("expected correction receipt"); };
+        let after = h.db.shared_snapshot();
+        assert!(h.db.cache_error().is_some());
+        assert_eq!(after.revision, before.revision + 1);
+        assert!(before.temporary_result.is_some());
+        assert_eq!(before.dictionary.version, 1);
+        if remember {
+            assert_eq!(receipt.dictionary.as_ref(), Some(&after.dictionary));
+            assert_eq!(after.dictionary.entries[0].term, "SpeakMode");
+        } else {
+            assert_eq!(after.dictionary, before.dictionary);
+        }
+        if policy == StoragePolicy::MemoryOnly {
+            assert!(after.temporary_result.is_none());
+        } else {
+            assert_eq!(after.temporary_result, before.temporary_result);
+        }
+        invoke(&h.db, DbCommand::TestExecuteBatch {
+            sql: "ALTER TABLE unavailable_preferences RENAME TO preferences;".into(),
+        }, None).await.unwrap();
+        assert!(h.db.cache_error().is_none());
+        if policy == StoragePolicy::MemoryOnly {
+            assert_eq!(h.db.shared_snapshot().temporary_result.as_ref(), Some(&receipt.detail));
+        }
+        stop(&h.db).await;
+    }
+}
+
+#[tokio::test]
 async fn dictionary_mutations_require_guard_and_observer_drop_does_not_cancel_owned_commit() {
     let h=Harness::new(options());
     assert!(matches!(invoke(&h.db,DbCommand::ImportDictionary{terms:vec!["NoGuard".into()],expected_version:1},None).await,Err(StoreError::Invalid(_))));

@@ -40,7 +40,7 @@ impl AppHub {
         }
         // History Ready survives a restart. A MemoryOnly Ready has no independent
         // durable copy, including when it is no longer the active session.
-        if self.db.snapshot().temporary_result.is_some() {
+        if self.db.shared_snapshot().temporary_result.is_some() {
             return Err(ApiError::new("update_temporary_result","update","请先复制或处理临时成稿，再重新打开 SpeakMode 安装更新"));
         }
         inner.update_shutdown_started=true;

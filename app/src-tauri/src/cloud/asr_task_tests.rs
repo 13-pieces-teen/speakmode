@@ -22,11 +22,98 @@ async fn emit(socket:&mut WebSocketStream<TcpStream>,id:&str,event:&str,payload:
 fn config()->ProviderConfig {let mut c=ProviderConfig::default();c.asr_model="qwen-audio-3.1-asr-flash-streaming".into();c.adapter_version="qwen-task-streaming-v1".into();c}
 fn budgets()->Timeouts {Timeouts{establishment:Duration::from_secs(2),send:Duration::from_secs(1),finish:Duration::from_secs(1)}}
 fn ignored()->Arc<dyn Fn(AsrProgress)+Send+Sync>{Arc::new(|_|{})}
+
+#[test]
+fn long_task_streaming_revisions_append_and_replace_without_copying_previous_sentences() {
+    let mut a = TaskAssembler::default();
+    let rows = Mutex::new(Vec::new());
+    let emitted = AtomicUsize::new(0);
+    let patch = |delta: CaptionPatch| {
+        emitted.fetch_add(1, Ordering::Relaxed);
+        delta.apply(&mut rows.lock().unwrap()).is_some()
+    };
+    for id in 1..=500 {
+        for revision in 1..=10 {
+            let text = format!("合成句{id}，修订{revision}");
+            let last = revision == 10;
+            assert!(a.revise(id, &text, last, id, last.then_some(id + 1)).unwrap().0);
+            a.publish_captions("t", Some(id), None, Some(&patch), &|_| panic!("unexpected snapshot"));
+        }
+    }
+    assert_eq!(emitted.load(Ordering::Relaxed), 5000);
+    let complete = a.finish("t").unwrap();
+    let actual = rows.lock().unwrap();
+    assert_eq!(actual.len(), 500);
+    for (row, final_row) in actual.iter().zip(complete) {
+        assert!(row.is_final && row.revision == 10);
+        assert_eq!(row.id, final_row.id);
+        assert_eq!(row.text, final_row.text);
+        assert_eq!(row.capture_order, final_row.capture_order);
+    }
+}
+
+#[tokio::test]
+async fn task_patches_preserve_out_of_order_rows_and_publish_preview_pairs_atomically() {
+    let (url, peer) = server(|mut socket| async move {
+        let start = receive(&mut socket).await;
+        let id = start["header"]["task_id"].as_str().unwrap();
+        emit(&mut socket, id, "task-started", json!({})).await;
+        receive(&mut socket).await;
+        emit(&mut socket, id, "result-generated", sentence(2, "后", false, 100, None)).await;
+        emit(&mut socket, id, "result-generated", sentence(1, "先", false, 0, None)).await;
+        let mut pair = sentence(1, "先做。", true, 0, Some(100));
+        pair["output"]["sentence"]["stash"] = json!({"sentence_id":2, "text":"后做", "begin_time":100});
+        emit(&mut socket, id, "result-generated", pair).await;
+        emit(&mut socket, id, "result-generated", sentence(2, "后做。", true, 100, Some(200))).await;
+        emit(&mut socket, id, "task-finished", json!({})).await;
+    }).await;
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(AsrInput::Finish {next_sequence:0}).await.unwrap();
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let received = rows.clone();
+    let callback = Arc::new(move |event| if let AsrProgress::Caption(items) = event {
+        received.lock().unwrap().push(items);
+    });
+    let patch = |delta: CaptionPatch| {
+        let mut rows = rows.lock().unwrap();
+        let mut next = rows.last().cloned().unwrap_or_default();
+        if delta.apply(&mut next).is_none() { return false; }
+        rows.push(next);
+        true
+    };
+    let source = run_at(config(), "dummy".into(), "auto".into(), DictionarySnapshot::default(),
+        "t".into(), rx, CancellationToken::new(), callback, url, budgets(), Some(&patch)).await.unwrap();
+    peer.await.unwrap();
+    let all = rows.lock().unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[0][0].capture_order, 1);
+    assert_eq!(all[1][0].text, "先");
+    assert_eq!(all[2][0].text, "先做。");
+    assert_eq!(all[2][1].text, "后做");
+    assert_eq!(all[3][1].text, source[1].text);
+}
 fn sentence(id:u64,text:&str,is_final:bool,start:u64,end:Option<u64>)->Value {
     json!({"output":{"sentence":{"sentence_id":id,"text":text,"sentence_end":is_final,"begin_time":start,"end_time":end}}})
 }
+
+#[test]
+fn task_caption_budget_tracks_replacements_and_duplicate_finals() {
+    let mut a = TaskAssembler::default();
+    let update = |id: u64, text: &str, finalized: bool| {
+        sentence(id, text, finalized, id, finalized.then_some(id+1))["output"]["sentence"].clone()
+    };
+    a.ingest(&update(1, &"汉".repeat(79_999), false)).unwrap();
+    a.ingest(&update(2, "🙂", false)).unwrap();
+    assert_eq!(a.ingest(&update(2, "🙂A", true)).unwrap_err().code, "asr_limit");
+    a.ingest(&update(1, "好", true)).unwrap();
+    assert!(a.ingest(&update(2, "🙂A", true)).unwrap().0);
+    assert!(!a.ingest(&update(2, "🙂A", true)).unwrap().0);
+    assert_eq!(a.stats.finalized, 2);
+    assert_eq!(a.finish("attempt").unwrap()[1].text, "🙂A");
+}
+
 async fn run_local(url:String,audio:mpsc::Receiver<AsrInput>,cancel:CancellationToken,callback:Arc<dyn Fn(AsrProgress)+Send+Sync>,timeouts:Timeouts)->Result<Vec<SourceItem>,CloudError> {
-    run_at(config(),"synthetic-key".into(),"auto".into(),DictionarySnapshot::default(),"task-attempt".into(),audio,cancel,callback,url,timeouts).await
+    run_at(config(),"synthetic-key".into(),"auto".into(),DictionarySnapshot::default(),"task-attempt".into(),audio,cancel,callback,url,timeouts,None).await
 }
 
 #[tokio::test]
@@ -51,7 +138,7 @@ async fn task_ack_gates_binary_pcm_and_dictionary_then_final_receipt_creates_sou
     }).await;
     let(tx,rx)=mpsc::channel(2);tx.send(AsrInput::Frame{sequence:0,pcm16:vec![1,i16::MAX,i16::MIN],padding_samples:0}).await.unwrap();
     tx.send(AsrInput::Finish{next_sequence:1}).await.unwrap();
-    let rows=run_at(config(),"synthetic-key".into(),"en".into(),dictionary,"task-attempt".into(),rx,CancellationToken::new(),ignored(),url,budgets()).await.unwrap();
+    let rows=run_at(config(),"synthetic-key".into(),"en".into(),dictionary,"task-attempt".into(),rx,CancellationToken::new(),ignored(),url,budgets(),None).await.unwrap();
     assert_eq!(rows.len(),1);assert_eq!(rows[0].text,"保留原意。");assert_eq!(rows[0].id,"task-attempt:sentence-1");assert_eq!(rows[0].end_ms,Some(200));peer.await.unwrap();
 }
 
@@ -104,6 +191,40 @@ async fn a_nonempty_next_sentence_stash_is_partial_until_its_own_final_arrives()
         let result=run_local(url,rx,CancellationToken::new(),ignored(),budgets()).await;
         if finalize_stash {assert_eq!(result.unwrap()[1].text,"差旅另算。");}else{assert_eq!(result.unwrap_err().code,"asr_incomplete");}
         peer.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn rejected_next_preview_retains_valid_primary_caption_without_returning_a_source() {
+    for (stash, expected) in [
+        (json!({"text":"无效后句","sentence_id":3,"begin_time":500}), "invalid_asr_event"),
+        (json!({"text":"x".repeat(80_000),"sentence_id":2,"begin_time":500}), "asr_limit"),
+    ] {
+        let (url, peer) = server(move |mut socket| async move {
+            let start = receive(&mut socket).await;
+            let id = start["header"]["task_id"].as_str().unwrap();
+            emit(&mut socket, id, "task-started", json!({})).await;
+            receive(&mut socket).await;
+            emit(&mut socket, id, "result-generated", sentence(1, "同意", false, 0, None)).await;
+            let mut event = sentence(1, "不同意。", true, 0, Some(500));
+            event["output"]["sentence"]["stash"] = stash;
+            emit(&mut socket, id, "result-generated", event).await;
+        }).await;
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(AsrInput::Finish { next_sequence: 0 }).await.unwrap();
+        let captions = Arc::new(Mutex::new(Vec::new()));
+        let seen = captions.clone();
+        let result = run_local(url, rx, CancellationToken::new(), Arc::new(move |progress| {
+            if let AsrProgress::Caption(rows) = progress { seen.lock().unwrap().push(rows); }
+        }), budgets()).await;
+        assert_eq!(result.unwrap_err().code, expected);
+        peer.await.unwrap();
+        let updates = captions.lock().unwrap();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[1].len(), 1);
+        assert_eq!(updates[1][0].text, "不同意。");
+        assert!(updates[1][0].is_final);
+        assert_eq!(updates[1][0].revision, 2);
     }
 }
 
@@ -240,7 +361,7 @@ async fn longer_dictionary_entries_use_bounded_context_without_truncation() {
         emit(&mut socket,id,"task-started",json!({})).await;receive(&mut socket).await;emit(&mut socket,id,"task-finished",json!({})).await;
     }).await;
     let(tx,rx)=mpsc::channel(1);tx.send(AsrInput::Finish{next_sequence:0}).await.unwrap();
-    run_at(config(),"synthetic-key".into(),"zh".into(),dictionary,"long-term-attempt".into(),rx,CancellationToken::new(),ignored(),url,budgets()).await.unwrap();peer.await.unwrap();
+    run_at(config(),"synthetic-key".into(),"zh".into(),dictionary,"long-term-attempt".into(),rx,CancellationToken::new(),ignored(),url,budgets(),None).await.unwrap();peer.await.unwrap();
 }
 
 #[tokio::test]
@@ -248,8 +369,8 @@ async fn oversized_domain_context_and_unsupported_language_fail_before_connectio
     let mut store=crate::core::Store::in_memory().unwrap();
     let dictionary=store.import_dictionary((0..40).map(|i|format!("one two three four five six seven eight nine long term entry {i}")).collect(),1).unwrap();
     let(_tx,rx)=mpsc::channel(1);
-    let error=run_at(config(),"synthetic-key".into(),"auto".into(),dictionary,"capacity".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),budgets()).await.unwrap_err();
+    let error=run_at(config(),"synthetic-key".into(),"auto".into(),dictionary,"capacity".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),budgets(),None).await.unwrap_err();
     assert_eq!(error.code,"dictionary_invalid");assert_eq!(error.stage,"configuration");assert!(error.message.contains("上下文容量"));
     let(_tx,rx)=mpsc::channel(1);
-    assert_eq!(run_at(config(),"synthetic-key".into(),"ja".into(),DictionarySnapshot::default(),"language".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),budgets()).await.unwrap_err().code,"unsupported_asr_language");
+    assert_eq!(run_at(config(),"synthetic-key".into(),"ja".into(),DictionarySnapshot::default(),"language".into(),rx,CancellationToken::new(),ignored(),"not-a-websocket-url".into(),budgets(),None).await.unwrap_err().code,"unsupported_asr_language");
 }
