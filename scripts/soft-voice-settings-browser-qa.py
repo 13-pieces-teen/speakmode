@@ -38,6 +38,7 @@ def bridge(data):
  const persist=()=>localStorage.setItem(storageKey,JSON.stringify(fixture.snapshot.preferences));
  window.isTauri=true;""")
     source = source.replace("fixture.snapshot.sequence++;return null;", "fixture.snapshot.sequence++;persist();return null;")
+    source = source.replace("fixture.snapshot.sequence++;return copy(fixture.snapshot.preferences);", "fixture.snapshot.sequence++;persist();return copy(fixture.snapshot.preferences);")
     source = source.replace("  if(name==='preferences.update'){", """
   if(name==='preferences.reset'){
    if(payload.expectedVersion!==fixture.snapshot.preferences.version)throw new Error('Synthetic stale preference version');
@@ -146,7 +147,7 @@ def main():
                     open_settings(page)
                     toggle=page.get_by_role("switch",name="轻语增强",exact=True)
                     expect(toggle).not_to_be_checked()
-                    expect(page.get_by_text("适合安静环境下轻声输入，下次录音生效。",exact=True)).to_be_visible()
+                    expect(page.get_by_text("适合在安静环境中轻声说话，下次录音生效。",exact=True)).to_be_visible()
                     row["default"]=snapshot(page,args.out,tag+"-default")
                     # Verify reachable tab order as well as Space activation of the real Radix switch.
                     page.get_by_role("combobox",name="麦克风",exact=True).focus()
@@ -159,14 +160,14 @@ def main():
                     assert before["softVoiceEnabled"] is True and before["defaultModeId"]=="auto",before
                     row["enabled"]=snapshot(page,args.out,tag+"-enabled")
                     # Output Mode changes are independent of the input enhancement flag.
-                    page.get_by_role("combobox",name="新口述默认 Mode",exact=True).click()
-                    page.get_by_role("option",name="结构",exact=True).click()
-                    expect(page.get_by_role("combobox",name="新口述默认 Mode",exact=True)).to_contain_text("结构")
+                    page.get_by_role("combobox",name="新口述默认场合",exact=True).click()
+                    page.get_by_role("option",name="文档写作",exact=True).click()
+                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
                     expect(toggle).to_be_checked()
                     page.reload(wait_until="networkidle")
                     open_settings(page)
                     expect(toggle).to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认 Mode",exact=True)).to_contain_text("结构")
+                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
                     row["reload"]=snapshot(page,args.out,tag+"-reload")
                     # A rejected native command must not show a successful toggle or reset the Mode.
                     page.evaluate("window.__speakmodeQA.failNextPreference=true")
@@ -176,12 +177,12 @@ def main():
                     expect(toggle).to_be_enabled()
                     toggle.click()
                     expect(toggle).not_to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认 Mode",exact=True)).to_contain_text("结构")
+                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
                     toggle.click()
                     expect(toggle).to_be_checked()
                     page.get_by_role("button",name="恢复默认设置",exact=True).click()
                     expect(toggle).not_to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认 Mode",exact=True)).to_contain_text("自动")
+                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("自动")
                     row["reset"]=snapshot(page,args.out,tag+"-reset")
                     row["ledger"]=page.evaluate("window.__speakmodeQA.ledger")
                     assert not any(e["name"].startswith(("session.","credential.")) or e["name"] in ("result.copy","mode.preview") for e in row["ledger"]),row["ledger"]

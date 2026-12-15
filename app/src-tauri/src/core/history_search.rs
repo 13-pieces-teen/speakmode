@@ -32,6 +32,49 @@ impl SearchWindow {
 }
 
 impl Store {
+    pub fn filtered_history(
+        &self, query: &str, cursor: u64, limit: u64, filter: &HistoryFilter,
+    ) -> StoreResult<HistoryPage> {
+        if filter.from_date.is_none() && filter.through_date.is_none() && filter.mode_id.is_none() {
+            return self.history_list(query, cursor, limit);
+        }
+        if query.chars().nth(4000).is_some()
+            || matches!((filter.from_date, filter.through_date), (Some(a), Some(b)) if a > b)
+            || filter.mode_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 1024)
+        {
+            return Err(invalid("invalid history filter"));
+        }
+        let offset = i64_checked(cursor)?;
+        let limit = limit.clamp(1, PAGE_LIMIT);
+        let query = folded(query.trim());
+        let from = filter.from_date.map(|date| date.to_string());
+        let through = filter.through_date.map(|date| date.to_string());
+        // Use the frozen local day and the current revision's mode, even after
+        // travelling, renaming a mode or adopting a different rewrite.
+        const MATCHING: &str = "
+            FROM sessions s
+            WHERE (?1='' OR instr(s.search_text,?1)>0)
+              AND (?2 IS NULL OR json_extract(s.seed,'$.endLocalDate') >= ?2)
+              AND (?3 IS NULL OR json_extract(s.seed,'$.endLocalDate') <= ?3)
+              AND (?4 IS NULL OR ?4 = CASE WHEN s.output_id IS NULL
+                   THEN json_extract(s.seed,'$.modeSnapshot.modeId')
+                   ELSE (SELECT json_extract(o.data,'$.modeSnapshot.modeId') FROM outputs o
+                         WHERE o.id=s.output_id AND o.session_id=s.id) END)";
+        let read = |store: &Store| {
+            let total = store.connection.prepare_cached(&format!("SELECT COUNT(*) {MATCHING}"))?
+                .query_row(params![query, from, through, filter.mode_id], |row| row.get::<_, u64>(0))?;
+            let mut page = store.connection.prepare_cached(&format!(
+                "SELECT s.rowid {MATCHING} ORDER BY s.ended_at DESC,s.id DESC LIMIT ?5 OFFSET ?6"
+            ))?;
+            let ids = page.query_map(params![query, from, through, filter.mode_id, limit, offset], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            let items = store.history_summaries(&ids)?;
+            let next = cursor.saturating_add(items.len() as u64);
+            Ok(HistoryPage { items, total, next_cursor: (next < total).then_some(next) })
+        };
+        if self.connection.is_autocommit() { self.read_consistent(read) } else { read(self) }
+    }
+
     pub fn history_list(&self, query: &str, cursor: u64, limit: u64) -> StoreResult<HistoryPage> {
         if query.chars().nth(4000).is_some() {
             return Err(invalid("search query is too long"));

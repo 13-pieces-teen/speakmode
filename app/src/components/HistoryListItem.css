@@ -23,7 +23,8 @@
 
 .history-record-button:hover { background: #efefef; }
 @media (min-width: 1001px) {
-  .history-record-button:is([data-selected=true], [data-previewed=true]) { background: var(--sm-paper); border-color: var(--sm-line); }
+  .history-record-button:is([data-selected=true], [data-previewed=true]) { background: #e9efff; border-color: #d8e3ff; }
+  .history-record-button:is([data-selected=true], [data-previewed=true]) :is(.history-record-time, .history-record-mode) { color: #214bb3; }
   .history-record-button[data-selected=true] .history-record-time::before {
     content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px;
     background: var(--sm-accent); border-radius: 50%; vertical-align: 2px;

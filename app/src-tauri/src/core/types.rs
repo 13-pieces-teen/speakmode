@@ -334,6 +334,14 @@ pub struct HistorySummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage { pub items: Vec<HistorySummary>, pub total: u64, pub next_cursor: Option<u64> }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryFilter {
+    pub from_date: Option<chrono::NaiveDate>,
+    pub through_date: Option<chrono::NaiveDate>,
+    pub mode_id: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryDetail {

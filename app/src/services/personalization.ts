@@ -44,6 +44,26 @@ export const templates=[
 ] satisfies {name:string;profession:string;domain:string;scenes:AppWritingScene[];tasks:string[];audience:string;suggestion:Partial<PersonalizationStyle>}[];
 
 const unicodeLength=(value:string)=>Array.from(value).length;
+const nonBlank=/\P{White_Space}/u;
+
+/** Match preview_source_input: Unicode scalars, and only non-empty lines. */
+export function trialTextError(text:string):string {
+ if(!nonBlank.test(text))return '请先输入试写内容。';
+ // One Unicode scalar occupies at most two UTF-16 units. Avoid copying huge pastes.
+ if(text.length>160_000||(text.length>80_000&&unicodeLength(text)>80_000))return '试写内容最多 80,000 字，请缩短后再试。';
+ let lines=0;
+ for(const line of text.split('\n')){
+  if(nonBlank.test(line)&&++lines>2_000)return '试写内容最多 2,000 个非空行，请减少行数后再试。';
+ }
+ return '';
+}
+
+function fieldTextError(value:string,label:string):string {
+ if(/\p{Cs}/u.test(value))return `${label}含无效字符，请重新输入。`;
+ if(/[\p{Cf}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(value))return `${label}含控制或不可见格式字符，请移除后保存。`;
+ return '';
+}
+
 export function personalizationError(config:PersonalizationConfig):string {
  if(config.profiles.length>3)return '最多保存 3 个身份。';
  if(config.activeProfileId&&!config.profiles.some(profile=>profile.id===config.activeProfileId))return '请选择当前身份，或选择仅使用表达习惯。';
@@ -51,10 +71,17 @@ export function personalizationError(config:PersonalizationConfig):string {
   if(!profile.name.trim())return '请为每个身份填写名称。';
   for(const [key,label,max] of [['name','身份名称',80],['profession','职业',80],['domain','细分领域',120],['description','工作描述',300],['audience','沟通对象',120],['instructions','补充要求',500]] as const){
    if(unicodeLength(profile[key])>max)return `${label}最多 ${max} 字，已保留草稿，请缩短后保存。`;
-   if(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(profile[key]))return `${label}含无效字符，请重新输入。`;
-   if(/[\p{Cf}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(profile[key]))return `${label}含控制或不可见格式字符，请移除后保存。`;
+   const error=fieldTextError(profile[key],label);
+   if(error)return error;
   }
-  if(profile.tasks.length>8||profile.tasks.some(task=>!task.trim()||unicodeLength(task)>80))return '常见任务最多 8 项，每项最多 80 字。';
+  if(profile.tasks.length>8)return '常见任务最多 8 项，每项最多 80 字。';
+  for(const [index,task] of profile.tasks.entries()){
+   const label=`第 ${index+1} 项常见任务`;
+   if(!task.trim())return `${label}不能为空。`;
+   if(unicodeLength(task)>80)return `${label}最多 80 字。`;
+   const error=fieldTextError(task,label);
+   if(error)return error;
+  }
  }
  const seen=new Set<string>();
  for(const item of config.sceneOverrides){if(seen.has(item.scene))return '每个场合只能保存一组表达习惯。';seen.add(item.scene);}
@@ -70,11 +97,21 @@ export function personalizationConflict(value:unknown):boolean {
  if(typeof value==='string'){try{return personalizationConflict(JSON.parse(value));}catch{return false;}}
  return Boolean(value&&typeof value==='object'&&(value as {code?:string}).code==='revisionConflict');
 }
+/** Preview a draft's scene selection even while the master switch is off. */
+export function personalizationForScene(config:PersonalizationConfig,scene:AppWritingScene){
+ const override=config.sceneOverrides.find(item=>item.scene===scene);
+ const style=override?.preferences??config.preferences;
+ const hasStyle=style.sentenceStyle!=='default'||style.tone!=='natural'||styleOptions.some(option=>style[option.key]);
+ const profile=config.profiles.find(item=>
+  item.id===config.activeProfileId&&item.scenes.includes(scene)&&
+  [item.profession,item.domain,item.description,item.audience,item.instructions,...item.tasks].some(value=>nonBlank.test(value))
+ );
+ return {style,overridden:!!override,profile,hasStyle};
+}
+
 /** UI availability hint only; the native freeze remains authoritative. */
 export function hasPersonalizationForScene(config:PersonalizationConfig,scene:AppWritingScene):boolean {
  if(!config.enabled)return false;
- const style=config.sceneOverrides.find(item=>item.scene===scene)?.preferences??config.preferences;
- if(style.sentenceStyle!=='default'||style.tone!=='natural'||styleOptions.some(option=>style[option.key]))return true;
- const profile=config.profiles.find(item=>item.id===config.activeProfileId&&item.scenes.includes(scene));
- return Boolean(profile&&(profile.tasks.length||[profile.profession,profile.domain,profile.description,profile.audience,profile.instructions].some(text=>text.trim())));
+ const {hasStyle,profile}=personalizationForScene(config,scene);
+ return hasStyle||!!profile;
 }

@@ -1,6 +1,7 @@
 import { memo, type Ref } from 'react';
 import { modeLabel, type Dictation } from '../model';
 import { ModeIcon } from './ui';
+import { findMatches } from './HistoryReader';
 import './HistoryListItem.css';
 
 interface HistoryListItemProps {
@@ -16,12 +17,12 @@ interface HistoryListItemProps {
 // Show one excerpt, keeping a literal search hit in view if we have it.
 // A match may also be in the original transcript, outside this summary.
 function excerpt(text: string, keyword: string) {
-  const hit = keyword && new RegExp(keyword.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), 'iu').exec(text);
+  const hit = findMatches(text, keyword, 1)[0];
   if (!hit) return text.slice(0, 160);
-  const end = hit.index + hit[0].length;
-  const prefix = text.slice(Math.max(0, hit.index - 16), hit.index);
+  const { start, end } = hit;
+  const prefix = text.slice(Math.max(0, start - 16), start);
   const context = Array.from(prefix).slice(-8).join('');
-  return <>{hit.index > context.length && '…'}{context}<mark>{hit[0]}</mark>{text.slice(end, end + 160)}</>;
+  return <>{start > context.length && '…'}{context}<mark>{text.slice(start,end)}</mark>{text.slice(end, end + 160)}</>;
 }
 
 export const HistoryListItem = memo(function HistoryListItem({ record, selected, previewed, keyword, onSelect, buttonRef }: HistoryListItemProps) {

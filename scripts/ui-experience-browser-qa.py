@@ -89,8 +89,21 @@ BRIDGE = r"""
     preferences:{sentenceStyle:'default',tone:'natural',keepEnglishTerms:false,fewerCourtesies:false,paragraphs:false,lists:false}};
   if(name==='update.status')return {currentVersion:'0.0.0-qa',state:'idle'};
   if(name==='audio.listDevices')return copy(fixture.snapshot.devices);
-  if(name==='history.list'){if(window.__speakmodeQA.delayHistory)await new Promise(resolve=>window.__speakmodeQA.pendingHistory.push(resolve));const items=fixture.details.filter(d=>!payload.query||JSON.stringify(d).includes(payload.query)).map(summary);return {items,total:items.length,nextCursor:null};}
+  if(name==='history.list'){
+   if(window.__speakmodeQA.delayHistory)await new Promise(resolve=>window.__speakmodeQA.pendingHistory.push(resolve));
+   if(window.__speakmodeQA.failHistory)throw new Error('Synthetic date read failed');
+   const {fromDate,throughDate,modeId}=payload.filter||{};
+   const fold=s=>s.normalize('NFKC').toLowerCase();
+   const items=fixture.details.filter(d=>
+    (!fromDate||d.session.endLocalDate>=fromDate)&&(!throughDate||d.session.endLocalDate<=throughDate)
+    &&(!modeId||d.output.modeSnapshot.modeId===modeId)
+    &&(!payload.query||fold(JSON.stringify(d)).includes(fold(payload.query.trim())))
+   ).map(summary);
+   const start=payload.cursor||0,end=start+(payload.limit||20);
+   return {items:items.slice(start,end).map(item=>({...item,preview:item.preview.slice(0,160)})),total:items.length,nextCursor:end<items.length?end:null};
+  }
   if(name==='history.get'){const d=fixture.details.find(d=>d.session.id===payload.sessionId);if(!d)throw new Error('Unknown synthetic ID');return copy(d);}
+  if(name==='result.copy'&&window.__speakmodeQA.rejectCopy)throw new Error('Synthetic clipboard unavailable');
   if(name==='result.copy'&&window.__speakmodeQA.holdCopy) {
    await new Promise((_,reject)=>{window.__speakmodeQA.rejectCopy=()=>reject(new Error('合成剪贴板错误'));});
   }

@@ -91,23 +91,27 @@ function AppContent(){
  function openOnboarding(){navigation.request(()=>{void desktop.command('onboarding.open').then(()=>desktop.refresh()).catch(showError);});}
  const homeRecords=useMemo(()=>{
   const temporary=desktop.temporaryResult;
-  const recent=desktop.recordsQuery ? [] : dictations.records;
+  const recent=desktop.recordsQuery||desktop.recordsFiltered ? [] : dictations.records;
   return temporary&&view==='home'?[fromDetail(temporary,true),...recent.filter(r=>r.id!==temporary.session.id)]:recent;
- },[desktop.temporaryResult,desktop.recordsQuery,dictations.records,view]);
+ },[desktop.temporaryResult,desktop.recordsQuery,desktop.recordsFiltered,dictations.records,view]);
  if(desktop.onboarding?.active)return <Suspense fallback={loading}><OnboardingFlow state={desktop.onboarding}/></Suspense>;
  const preparingGuide=desktop.status==='ready'&&desktop.onboarding?.progress.autoShow&&!desktop.onboarding.active&&!error&&!desktop.error;
  if(desktop.available&&(desktop.status==='loading'||preparingGuide))return <div className="onboarding-loading"><WindowChrome available/><p role="status">正在连接 SpeakMode…</p></div>;
  return <AppShell view={view} onNavigate={navigate} starting={starting} onRecorder={startRecording}>
-  {desktop.status==='ready'&&!desktop.provider.configured&&view!=='settings'&&view!=='home'&&<div className="environment-banner"><div><strong>先配置云端服务</strong><p>选择语音识别与文字整理服务，保存对应的 API Key 后即可开始口述。</p></div><Button variant="soft" onClick={()=>navigate('provider')}>前往设置</Button></div>}
+  {desktop.status==='ready'&&!desktop.provider.configured&&view!=='settings'&&view!=='home'&&view!=='personalization'&&<div className="environment-banner"><div><strong>先配置云端服务</strong><p>选择语音识别与文字整理服务，保存对应的 API Key 后即可开始口述。</p></div><Button variant="soft" onClick={()=>navigate('provider')}>前往设置</Button></div>}
   {(error||desktop.error)&&<div role="alert" className="environment-banner environment-error"><p>{error||desktop.error}</p><Button variant="soft" color="gray" onClick={()=>{setError('');void desktop.refresh();}}>重新读取</Button></div>}
   {desktop.available&&<SessionRecovery onOpen={openRecord} panelRef={recoveryPanel}/>}
   {desktop.available&&<RetainedRecovery/>}
   {view==='home'&&desktop.onboarding&&!desktop.onboarding.progress.completedAt&&<div className="environment-banner"><div><strong>用两次口述，熟悉 SpeakMode</strong><p>设置服务、测试快捷键，在聊天与文档场景中练习。</p></div><Button variant="soft" onClick={openOnboarding}>{desktop.onboarding.progress.step==='welcome'?'开始使用引导':'继续使用引导'}</Button></div>}
   <Suspense fallback={loading}>
-  {view==='home'&&<HomePage preferences={preferences} records={homeRecords} defaultMode={modes.defaultMode} onDefaultModeChange={updateDefault} onOpen={openRecord} onHistory={()=>navigate('history')} onSettings={navigate} onDictionary={()=>navigate('dictionary')} onPersonalization={()=>navigate('personalization')} onManageModes={()=>manageModes('home')}/>}
-  {view==='history'&&<HistoryPage selectedId={selectedId} onSelect={setSelectedId}/>}
+  {view==='home'&&<HomePage preferences={preferences} records={homeRecords} defaultMode={modes.defaultMode} onDefaultModeChange={updateDefault} onOpen={openRecord} onHistory={date=>{
+    // The History page owns the dated request's error and retry controls.
+    if(date)void desktop.searchHistory('',{fromDate:date,throughDate:date}).catch(()=>{});
+    navigate('history');
+  }} onSettings={navigate} onDictionary={()=>navigate('dictionary')} onPersonalization={()=>navigate('personalization')} onManageModes={()=>manageModes('home')}/>}
+  {view==='history'&&<HistoryPage selectedId={selectedId} onSelect={setSelectedId} onPreferences={()=>navigate('general')}/>}
   {view==='dictionary'&&<DictionaryPage/>}
-  {view==='personalization'&&<PersonalizationPage onSkip={()=>navigate('home')} onDictionary={()=>navigate('dictionary')} onSettings={()=>navigate('output')}/>}
+  {view==='personalization'&&<PersonalizationPage onProvider={()=>navigate('provider')} onDictionary={()=>navigate('dictionary')} onSettings={()=>navigate('output')}/>}
   {view==='settings'&&<SettingsPage initialSection={settingsSection} preferences={preferences} onPreferencesChange={updatePreferences} defaultMode={modes.defaultMode} onDefaultModeChange={updateDefault} onManageModes={()=>manageModes('settings')} onOnboarding={openOnboarding}/>}
   {view==='modes'&&<ModesPage records={dictations.records.filter(r=>r.detail)} origin={modeOrigin==='home'?'首页':'设置'} onBack={()=>navigate(modeOrigin)} onDirtyChange={setModeDirty} leaving={pendingView!==null} onKeepEditing={()=>{setPendingView(null);pendingResult.current=null;}} onDiscardAndLeave={()=>pendingView&&commitNavigation(pendingView)}/>}
   </Suspense>

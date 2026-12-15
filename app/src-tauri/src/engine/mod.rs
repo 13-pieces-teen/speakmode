@@ -514,7 +514,9 @@ impl AppHub {
                 keys.apply(&mut self.inner.lock().unwrap());Ok(json!({"configured":keys.asr&&keys.rewrite,"asrCredentialConfigured":keys.asr,"rewriteCredentialConfigured":keys.rewrite}))
             },
             "audio.listDevices"=>wire(platform::audio::enumerate_inputs()?),
-            "history.list"=>db_wire(self.db_read(DbCommand::HistoryList{query:p.get("query").and_then(Value::as_str).unwrap_or("").into(),cursor:p.get("cursor").and_then(Value::as_u64).unwrap_or(0),limit:p.get("limit").and_then(Value::as_u64).unwrap_or(20)}).await?),
+            "history.list"=>db_wire(self.db_read(DbCommand::HistoryList{
+                filter:p.get("filter").cloned().map(parse).transpose()?.unwrap_or_default(),
+                query:p.get("query").and_then(Value::as_str).unwrap_or("").into(),cursor:p.get("cursor").and_then(Value::as_u64).unwrap_or(0),limit:p.get("limit").and_then(Value::as_u64).unwrap_or(20)}).await?),
             "history.get"=>db_wire(self.db_read(DbCommand::GetResult{session_id:text(&p,"sessionId")?.into()}).await?),
             "history.delete"=>{let id=text(&p,"sessionId")?.to_owned();let guard=self.record_guard(&id,0);guard.delete();
                 {let mut i=self.inner.lock().unwrap();if let Some(s)=i.active.as_mut().filter(|s|s.id==id){s.revoke_for_deletion();}
@@ -571,7 +573,18 @@ impl AppHub {
             },
             "result.copy"=>{
                 let result=db_detail(self.db_read(DbCommand::GetResult{session_id:p.get("sessionId").or_else(||p.get("resultId")).and_then(Value::as_str).ok_or_else(||ApiError::new("invalid_payload","ipc","缺少结果身份"))?.into()}).await?)?;
-                let content=if p.get("sourceOnly").and_then(Value::as_bool)==Some(true){if p.get("sourceRevisionId").and_then(Value::as_str)!=Some(result.source.id.as_str()){return Err(ApiError::new("revisionConflict","result","识别来源已变化"));}result.source.text()}else{result.output.ok_or_else(||ApiError::new("no_output","result","尚未生成结果，可选择复制识别稿"))?.text()};
+                let content = if p.get("sourceOnly").and_then(Value::as_bool) == Some(true) {
+                    if p.get("sourceRevisionId").and_then(Value::as_str) != Some(result.source.id.as_str()) {
+                        return Err(ApiError::new("revisionConflict", "result", "识别来源已变化"));
+                    }
+                    result.source.text()
+                } else {
+                    let output = result.output.ok_or_else(|| ApiError::new("no_output", "result", "尚未生成结果，可选择复制识别稿"))?;
+                    if p.get("outputRevisionId").and_then(Value::as_str).is_some_and(|id| id != output.id) {
+                        return Err(ApiError::new("revisionConflict", "result", "成稿已变化，请重新打开记录"));
+                    }
+                    output.text()
+                };
                 let hub=Arc::clone(self);tokio::task::spawn_blocking(move||{let _native=hub.native_io.lock().unwrap();platform::delivery::copy_text(&content)}).await.map_err(|_|ApiError::new("native_unavailable","result","复制未完成"))??;Ok(json!({"copied":true}))
             },
             "recoverable.copy"=>self.copy_recoverable(&p),

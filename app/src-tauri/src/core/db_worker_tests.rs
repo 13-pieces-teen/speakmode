@@ -452,7 +452,7 @@ async fn byte_budget_survives_aborted_observers_until_the_real_write_finishes() 
     started.await.unwrap(); waiter.abort(); let _ = waiter.await; drop(ticket);
     assert_eq!(h.db.queued_bytes(), bytes); assert_eq!(h.db.outstanding(), 1);
     assert!(matches!(h.db.submit(DbCommand::Preferences, None, DbPriority::Critical), Err(StoreError::Busy)));
-    assert!(matches!(h.db.submit(DbCommand::HistoryList { query: "x".repeat(bytes + 1), cursor: 0, limit: 20 }, None, DbPriority::Normal), Err(StoreError::Busy)));
+    assert!(matches!(h.db.submit(DbCommand::HistoryList { query: "x".repeat(bytes + 1), cursor: 0, limit: 20, filter: HistoryFilter::default() }, None, DbPriority::Normal), Err(StoreError::Busy)));
     lock.execute_batch("ROLLBACK;").unwrap();
     until(|| h.db.outstanding() == 0 && h.db.queued_bytes() == 0).await;
     assert!(gate.ready_committed());
@@ -517,7 +517,7 @@ async fn memory_only_keeps_all_body_tables_empty_but_usage_survives_clear_and_re
     let totals = usage(&h.db).await;
     assert_eq!(totals.count, 1); assert_eq!(totals.capture_duration_ms, 12_000);
     assert_eq!(totals.source_char_count, super::store::source_character_count(&source("private").text()));
-    match invoke(&h.db, DbCommand::HistoryList { query: String::new(), cursor: 0, limit: 20 }, None).await.unwrap() {
+    match invoke(&h.db, DbCommand::HistoryList { query: String::new(), cursor: 0, limit: 20, filter: HistoryFilter::default() }, None).await.unwrap() {
         DbValue::HistoryPage(page) => assert_eq!(page.total, 0), other => panic!("{other:?}"),
     }
     match invoke(&h.db, DbCommand::ReadSnapshot { date: DATE.into() }, None).await.unwrap() {
@@ -596,7 +596,7 @@ async fn usage_totals_and_today_bootstrap_survive_restart_and_history_deletion()
         DbValue::UsageActivity(value) => assert_eq!(value, activity),
         other => panic!("expected local-day counts after deletion and restart, got {other:?}"),
     }
-    match invoke(&deleted_reopened, DbCommand::HistoryList { query: String::new(), cursor: 0, limit: 20 }, None).await.unwrap() {
+    match invoke(&deleted_reopened, DbCommand::HistoryList { query: String::new(), cursor: 0, limit: 20, filter: HistoryFilter::default() }, None).await.unwrap() {
         DbValue::HistoryPage(page) => assert_eq!(page.total, 0), other => panic!("{other:?}"),
     }
     stop(&deleted_reopened).await;

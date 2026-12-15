@@ -1,4 +1,29 @@
-.history-detail.surface { min-height: 0; padding: var(--sm-panel-padding); }
+.history-detail.surface { min-height: 0; padding: var(--sm-panel-padding); border: 1px solid var(--sm-line); }
+.history-text-tabs {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  background: #f4f4f5;
+  border-radius: 12px;
+  padding: 4px;
+}
+.history-text-tabs button {
+  border: 0; border-radius: 9px; color: var(--sm-secondary);
+  background: transparent; min-height: 32px; font-size: 14px;
+}
+.history-text-tabs button:hover { color: var(--sm-accent); }
+.history-text-tabs button[aria-pressed=true] { background: #fff; color: var(--sm-ink); font-weight: 610; box-shadow: 0 1px 4px #17182112; }
+.history-hit-nav {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; flex-wrap: wrap;
+  padding-block: 8px; background: white; color: var(--sm-muted); font-size: 13px; gap: 8px;
+}
+.history-hit-nav .rt-IconButton { margin: 0; }
+.history-hit-nav > button:not(.rt-IconButton) { margin-left: auto; padding: 3px 0; background: none; border: 0; color: var(--sm-accent); }
+.history-current mark, .history-preview mark { scroll-margin-block: 88px; background: #fff1c4; color: inherit; border-radius: 3px; }
+.history-current mark[data-active=true] { background: #ffd06c; }
+.history-original-note { font-size: 13px; line-height: 1.6; color: var(--sm-muted); margin: 12px 0 0; }
+.history-detail-header:has(.history-text-tabs) { border: 0; padding-bottom: 0; margin-bottom: 16px; gap: 16px; }
 .history-detail-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--sm-line); }
 .history-title-block { min-width: 0; }
 .history-record-date, .history-record-date > *, .history-record-heading-row { display: flex; flex-wrap: wrap; align-items: center; }
@@ -54,6 +79,7 @@
 .history-sentence-heading { color: var(--sm-muted); font-size: 12px; }
 .history-sentence-texts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .history-detail .history-full-comparison { align-items: stretch; }
+.history-full-comparison .history-sentence-line:last-child { background: #f1f5ff; }
 .history-sentence-line { min-width: 0; padding: 15px; border-radius: 14px; background: var(--sm-mist); }
 .history-sentence-line > span { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; color: var(--sm-secondary); font-size: 13px; font-weight: 550; line-height: 20px; }
 .history-detail .history-restore-form { gap: 0; padding-top: 18px; margin-top: 18px; }

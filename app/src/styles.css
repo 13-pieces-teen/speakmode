@@ -137,16 +137,6 @@ html[data-surface=recorder] #root > .radix-themes[data-is-root-theme=true] {
   font-weight: 690; letter-spacing: -.025em; color: #101011;
 }
 .page-heading p { font-size: 14px; color: var(--sm-muted); margin: 10px 0 0; line-height: 1.7; }
-.sm-dotted { position: relative; isolation: isolate; }
-.sm-dotted::before {
-  content: ""; position: absolute; inset: -12px -8px; z-index: -1; pointer-events: none;
-  border-radius: var(--sm-panel-radius);
-  background:
-    radial-gradient(circle, #5e646b20 .75px, transparent 1.05px) 0 0 / 8px 8px,
-    radial-gradient(ellipse 56% 80% at 24% 32%, #dde1e7c4, transparent),
-    radial-gradient(ellipse 72% 92% at 70% 52%, #ecf2f6, #f8f9fa80);
-  mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 20px), transparent);
-}
 .app-main .rt-Button { border-radius: 99px; }
 .app-main .rt-Button.rt-variant-solid:not([data-accent-color=red]):not(:disabled) {
   background: var(--sm-action); color: #fff;
@@ -235,7 +225,6 @@ html[data-surface=recorder] #root > .radix-themes[data-is-root-theme=true] {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 @media (forced-colors: active) {
-  .sm-dotted::before { display: none; }
   .nav-item[aria-current=page] { outline: 2px solid Highlight; outline-offset: -3px; }
   .brand-mark { color: CanvasText; }
 }

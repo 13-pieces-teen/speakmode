@@ -1,5 +1,41 @@
 use super::*;
 
+#[test]
+fn date_and_mode_filter_match_before_pagination_and_include_unfinished_sources() {
+    let mut store = Store::in_memory().unwrap();
+    let chat = store.mode_snapshot("chat", None).unwrap();
+    for i in 0..45 {
+        let id = format!("event-{i:02}");
+        let mut meta = seed(&id, StoragePolicy::History);
+        if i >= 42 { meta.end_local_date = "2026-10-05".into(); }
+        if i % 2 == 0 { meta.mode_snapshot = chat.clone(); }
+        store.checkpoint_source(meta, source(&id)).unwrap();
+        if i != 40 {
+            let mut revision = output(&id);
+            if i % 2 == 0 { revision.mode_snapshot = chat.clone(); }
+            store.commit_ready(revision).unwrap();
+        }
+    }
+    let mut filter: HistoryFilter = serde_json::from_str(
+        r#"{"fromDate":"2026-10-04","throughDate":"2026-10-04","modeId":"chat"}"#
+    ).unwrap();
+    let first = store.filtered_history(" Ｈｅｌｌｏ ", 0, 20, &filter).unwrap();
+    assert_eq!((first.total, first.next_cursor), (21, Some(20)));
+    assert_eq!(first.items[0].session_id, "event-40");
+    assert_eq!(first.items[0].current_revision_id, None);
+    let last = store.filtered_history("hello", 20, 20, &filter).unwrap();
+    assert_eq!(last.items[0].session_id, "event-00");
+    assert_eq!(last.next_cursor, None);
+    assert_eq!(store.filtered_history("没找到", 0, 20, &filter).unwrap().total, 0);
+    filter.mode_id = None;
+    assert_eq!(store.filtered_history("", 0, 20, &filter).unwrap().total, 42);
+    filter.from_date = Some("2026-10-05".parse().unwrap());
+    assert!(store.filtered_history("", 0, 20, &filter).is_err());
+    filter.through_date = None;
+    assert_eq!(store.filtered_history("", 0, 20, &filter).unwrap().total, 3);
+    assert!(serde_json::from_str::<HistoryFilter>(r#"{"fromDate":"2026-02-30"}"#).is_err());
+}
+
 fn assert_same_page(a: &HistoryPage, b: &HistoryPage) {
     assert_eq!(a.total, b.total);
     assert_eq!(a.next_cursor, b.next_cursor);

@@ -1,7 +1,7 @@
 import type { OnboardingState } from '../onboarding/types';
 import {createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {desktopAvailable,desktopCommand,errorMessage,subscribeDesktop} from './bridge';
-import {initialPreferences,initialProvider,type AppEvent,type AudioDevice,type DailyUsage,type DesktopError,type RecorderModeRequest,type MainResultRequest,type HistoryDetail,type HistoryPage,type LiveSession,type ModeRecord,type NativePreferences,type NativeSnapshot,type ProviderStatus,type DictionarySnapshot,type RetainedRecovery} from './contracts';
+import {initialPreferences,initialProvider,type AppEvent,type AudioDevice,type DailyUsage,type DesktopError,type RecorderModeRequest,type MainResultRequest,type HistoryDetail,type HistoryPage,type HistoryFilter,type LiveSession,type ModeRecord,type NativePreferences,type NativeSnapshot,type ProviderStatus,type DictionarySnapshot,type RetainedRecovery} from './contracts';
 import {fromDetail,fromSummary,type Dictation} from '../model';
 import {mergeLiveLevel,receiveLevel} from './liveLevel';
 import {isPersonalizationConfig} from './personalization';
@@ -10,9 +10,9 @@ export interface DesktopState {mainResultRequest:MainResultRequest|null;recorder
 type RecoveryReceipt={sessionId:string;generation:number;sourceRevisionId:string;kind:'retry'|'source'};
 interface DesktopContextValue extends DesktopState {
  recoveredResult:RecoveryReceipt['kind']|null;dismissRecoveredResult:()=>void;
- records:Dictation[];recordsQuery:string;historyTotal:number;nextCursor:number|null;historyLoading:boolean;query:string;
+ records:Dictation[];recordsQuery:string;historyFilter:HistoryFilter;recordsFiltered:boolean;historyReadError:string;historyTotal:number;nextCursor:number|null;historyLoading:boolean;query:string;
  command:<T>(name:string,payload?:Record<string,unknown>)=>Promise<T>;refresh:()=>Promise<void>;
- searchHistory:(query:string)=>Promise<void>;loadMore:()=>Promise<void>;loadRecord:(id:string)=>Promise<Dictation>;acceptDetail:(detail:HistoryDetail)=>void;
+ searchHistory:(query:string,filter?:HistoryFilter)=>Promise<void>;loadMore:()=>Promise<void>;loadRecord:(id:string)=>Promise<Dictation>;acceptDetail:(detail:HistoryDetail)=>void;
  acceptDictionary:(snapshot:DictionarySnapshot)=>void;
  acceptPreferences:(preferences:NativePreferences)=>void;
 }
@@ -75,6 +75,10 @@ export function DesktopProvider({children}:{children:ReactNode}) {
  const [state,setState]=useState<DesktopState>({mainResultRequest:null,recorderCaptionsEnabled:false,onboarding:null,available,status:available?'loading':'browser',error:'',errors:[],recorderModeRequest:null,preferences:{...initialPreferences},modes:[],dictionary:null,usage:emptyUsage,provider:initialProvider,devices:[],devicesStatus:'idle',session:null,recovery:null,recoveries:[],temporaryResult:null,capabilities:{},personalizationReferences:emptyPersonalizationReferencePolicy});
  // The search field changes before a request finishes. Keep the displayed
  // list's origin so Home never treats filtered results as recent dictations.
+ const filterRef=useRef<HistoryFilter>({});
+ const [historyReadError,setHistoryReadError]=useState('');
+ const [historyFilter,setHistoryFilter]=useState(filterRef.current);
+ const [recordsFiltered,setRecordsFiltered]=useState(false);
  const [recordsQuery,setRecordsQuery]=useState('');
  const [records,setRecords]=useState<Dictation[]>([]),[historyTotal,setHistoryTotal]=useState(0),[nextCursor,setNextCursor]=useState<number|null>(null),[historyLoading,setHistoryLoading]=useState(false),[query,setQuery]=useState('');
  const [receipt,setReceipt]=useState<RecoveryReceipt|null>(null),recoveryRun=useRef(0);
@@ -177,7 +181,8 @@ export function DesktopProvider({children}:{children:ReactNode}) {
     await new Promise(resolve=>setTimeout(resolve,150));
     if(!current())return;
    }
-   const page=await command<HistoryPage>('history.list',{query:search,cursor,limit:20});
+   const filter=filterRef.current,filtered=Boolean(filter.fromDate||filter.throughDate||filter.modeId);
+   const page=await command<HistoryPage>('history.list',{query:search,cursor,limit:20,...(filtered?{filter}:{})});
    if(!current())return;
    const ids=listedIds.current;
    if(cursor===null)ids.clear();
@@ -190,21 +195,27 @@ export function DesktopProvider({children}:{children:ReactNode}) {
     // Recompute local date groups across midnight even for unchanged bodies.
     mapped.push(!cached?summary:cached.group===summary.group&&cached.time===summary.time?cached:{...cached,group:summary.group,time:summary.time});
     const changed=cached&&(cached.revision!==summary.revision||cached.sourceRevisionId!==summary.sourceRevisionId||cached.status!==item.status);
-    if(changed||(!cached&&cursor===null&&!search&&index<3)){
+    if(changed||(!cached&&cursor===null&&!search&&!filtered&&index<3)){
      reads.push(loadRecord(id,JSON.stringify([summary.revision,summary.sourceRevisionId,item.status])));
     }
    });
-   if(cursor===null&&!search){
+   if(cursor===null&&!search&&!filtered){
     // Prune before awaiting details. A newer search may own the cache later.
     for(const id of details.current.keys())if(!ids.has(id))details.current.delete(id);
     for(const [id,pending] of pendingReads.current)if(pending.version!==undefined&&!ids.has(id))pendingReads.current.delete(id);
    }
-   setRecordsQuery(search);
+   setRecordsQuery(search);setRecordsFiltered(filtered);
+   setHistoryReadError('');
    setRecords(prev=>clearDeletedPersonalizationReferences(cursor===null?mapped:[...prev,...mapped],personalizationPolicy.current));
    setHistoryTotal(page.total);setNextCursor(page.nextCursor??null);
    setState(prev=>clearReadError(prev,'history'));
    await Promise.allSettled(reads);
-  }catch(error){if(current())throw error;}
+  }catch(error){
+   if(current()){
+    if(cursor===null)setHistoryReadError(errorMessage(error));
+    throw error;
+   }
+  }
   finally {if(current())setHistoryLoading(false);}
  },[available,command,loadRecord]);
  const applySnapshot=useCallback((snap:NativeSnapshot)=>{
@@ -305,14 +316,23 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const visible=()=>{if(document.visibilityState==='visible')void refresh();};document.addEventListener('visibilitychange',visible);
   return()=>{active=false;alive.current=false;++refreshRun.current;++listRun.current;pendingReads.current.clear();clearTimeout(refreshTimer.current);document.removeEventListener('visibilitychange',visible);};
  },[available,recorderSurface,command,applySnapshot,refresh,refreshDesktop,acceptSession,readFailed]);
- const searchHistory=useCallback(async(search:string)=>{
+ const searchHistory=useCallback(async(search:string,filter:HistoryFilter={})=>{
+  const previous=filterRef.current;
+  // Home can open a specific calendar date before the History view mounts.
+  // Never expose records from the old range while waiting for that page.
+  if(previous.fromDate!==filter.fromDate||previous.throughDate!==filter.throughDate||previous.modeId!==filter.modeId){
+   listedIds.current.clear();
+   setRecords([]);setHistoryTotal(0);
+  }
+  setHistoryReadError('');
+  filterRef.current=filter;setHistoryFilter(filter);
   queryRef.current=search;setQuery(search);setNextCursor(null);
   await fetchHistory(search,null,Boolean(search));
  },[fetchHistory]);
  const loadMore=useCallback(async()=>{
   if(!historyLoading&&nextCursor!==null)await fetchHistory(queryRef.current,nextCursor);
  },[fetchHistory,historyLoading,nextCursor]);
- return <Context.Provider value={{...state,recoveredResult,dismissRecoveredResult,records,recordsQuery,historyTotal,nextCursor,historyLoading,query,command,refresh,searchHistory,loadMore,loadRecord,acceptDetail,acceptDictionary,acceptPreferences}}>{children}</Context.Provider>;
+ return <Context.Provider value={{...state,recoveredResult,dismissRecoveredResult,records,recordsQuery,recordsFiltered,historyFilter,historyReadError,historyTotal,nextCursor,historyLoading,query,command,refresh,searchHistory,loadMore,loadRecord,acceptDetail,acceptDictionary,acceptPreferences}}>{children}</Context.Provider>;
 }
 export function useDesktop(){const value=useContext(Context);if(!value)throw new Error('DesktopProvider is required');return value;}
 

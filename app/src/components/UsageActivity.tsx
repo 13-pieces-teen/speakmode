@@ -51,7 +51,8 @@ function useActivity() {
 
 const levels = [1, 3, 6, 10];
 
-const Calendar = memo(function Calendar({ today, counts, available }: { today: number; counts: Map<number, number>; available: boolean }) {
+type ActivityProps = { onHistory: (date: string) => void };
+const Calendar = memo(function Calendar({ today, counts, available, onHistory }: ActivityProps & { today: number; counts: Map<number, number>; available: boolean }) {
   const id = useId();
   const grid = useRef<HTMLDivElement>(null);
   const [weeks, setWeeks] = useState(35);
@@ -71,7 +72,13 @@ const Calendar = memo(function Calendar({ today, counts, available }: { today: n
   const current = focused === null ? end : Math.max(start, Math.min(focused, end));
   const selected = hover ?? (focused !== null ? current : null);
   const describe = (day: number) => activityDayLabel(day, counts.get(day) ?? 0);
+  const open = (day: number) => onHistory(new Date(day * 86_400_000).toISOString().slice(0, 10));
   function onKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && !event.repeat && counts.has(current)) {
+      event.preventDefault();
+      open(current);
+      return;
+    }
     const moves: Record<string, number> = {
       ArrowLeft: current - 7, ArrowRight: current + 7,
       ArrowUp: current - 1, ArrowDown: current + 1, Home: start, End: end,
@@ -99,7 +106,11 @@ const Calendar = memo(function Calendar({ today, counts, available }: { today: n
               data-level={levels.filter(limit => count >= limit).length}
               data-current={day === selected || undefined}
               onPointerEnter={() => setHover(day)}
-              onClick={() => { grid.current?.focus({ preventScroll: true }); setFocused(day); }} />;
+              title={count ? describe(day) + '，查看当天记录' : undefined}
+              onClick={() => {
+                if (count) open(day);
+                else { grid.current?.focus({ preventScroll: true }); setFocused(day); }
+              }} />;
           })}
         </div>)}
       </div>
@@ -116,13 +127,14 @@ const Calendar = memo(function Calendar({ today, counts, available }: { today: n
       <div className="activity-legend" title="每天口述 1–2 次、3–5 次、6–9 次、10 次及以上">
         更少{levels.map((level, index) => <i key={level} data-level={index + 1} />)}更多
       </div>
-      {!available ? <span>在桌面应用中查看口述日历</span> : selected !== null ? <span>{describe(selected)}</span> :
-        counts.size === 0 && <span>首次口述后，这里会显示每天的口述次数</span>}
+      {!available ? <span>在桌面应用中查看口述日历</span> : selected !== null ?
+        <span>{describe(selected)}{counts.has(selected) && (hover !== null ? ' · 查看记录 ↗' : ' · 回车查看')}</span> :
+        <span>{counts.size ? '点击蓝色方格查看当天记录' : '首次口述后，这里会显示每天的口述次数'}</span>}
     </div>
   </>;
 });
 
-export function UsageActivity() {
+export function UsageActivity({ onHistory }: ActivityProps) {
   const { available, today, days, failed, reload } = useActivity();
   const { counts, current, longest } = useMemo(() => summarizeActivity(days ?? [], today), [days, today]);
   const loading = available && !days && !failed;
@@ -136,7 +148,7 @@ export function UsageActivity() {
           <div><dt>最长连续天数</dt><dd>{days ? longest : '—'}<span>天</span></dd></div>
         </dl>
         {loading ? <p className="activity-loading" role="status">正在读取口述日历…</p> :
-          <Calendar today={today} counts={counts} available={available} />}
+          <Calendar today={today} counts={counts} available={available} onHistory={onHistory} />}
       </>}
   </section>;
 }

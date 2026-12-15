@@ -840,6 +840,19 @@ fn explicit_use_source_counts_once_and_never_claims_delivery() {
 }
 
 #[tokio::test]
+async fn history_filters_reach_db_and_stale_copy_stops_before_clipboard() {
+    let h = hub();
+    install(&h, "s", SessionPhase::FinalizingAsr, true);
+    ready(&h, "s");
+    let day = command(&h, "history.list", json!({"filter":{"fromDate":"2026-10-04","throughDate":"2026-10-04"}})).await.unwrap();
+    assert_eq!(day["total"], 1);
+    let other = command(&h, "history.list", json!({"filter":{"modeId":"unknown-mode"}})).await.unwrap();
+    assert_eq!(other["total"], 0);
+    let stale = command(&h, "result.copy", json!({"requestId":"stale-copy","sessionId":"s","outputRevisionId":"obsolete"})).await.unwrap_err();
+    assert_eq!(stale.code, "revisionConflict");
+}
+
+#[tokio::test]
 async fn read_commands_do_not_emit_changed_or_increment_sequence() {
     let h = hub(); install(&h, "s", SessionPhase::FinalizingAsr, true); ready(&h, "s"); let seen = events(&h);
     let sequence = h.snapshot("main").unwrap()["sequence"].clone();

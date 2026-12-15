@@ -19,6 +19,7 @@ export interface HistoryCandidate extends OutputRevision { reviewIssues?:Candida
 export interface SessionRecord { id:string; generation:number; startedAt:string; endedAt:string; captureDurationMs:number; endLocalDate:string; timeZone:string; storagePolicy:'history'|'memoryOnly'; modeSnapshot:ModeSnapshot; status:'checkpointed'|'ready'|'interrupted'; currentSourceId:string; currentOutputId:string|null; undoTargetId:string|null }
 export interface HistoryDetail { session:SessionRecord; source:SourceRevision; output:OutputRevision|null; canUndo:boolean }
 export interface HistorySummary { rewriteFallback?:RewriteFallbackReason; rewriteRecovery?:RewriteRecovery; sessionId:string; title:string; preview:string; endedAt:string; endLocalDate:string; modeId:string; modeName:string; resolvedMode:BaseMode|null; currentRevisionId:string|null; sourceRevisionId:string; status:string; sourceCharCount:number; captureDurationMs:number }
+export interface HistoryFilter { fromDate?:string; throughDate?:string; modeId?:string }
 export interface HistoryPage { items:HistorySummary[]; total:number; nextCursor:number|null }
 export interface UsageTotals { count:number; sourceCharCount:number; captureDurationMs:number }
 export interface DailyUsage extends UsageTotals { date:string }

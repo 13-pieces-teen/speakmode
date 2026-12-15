@@ -1,6 +1,6 @@
 # README 素材说明
 
-README 介绍当前桌面源码 0.2.37。展示素材分为品牌插画、流程示意和当前前端截图，所有仓库引用均位于 `docs/assets/readme/`。
+README 展示品牌插画、流程示意和当前前端截图，素材位于 `docs/assets/readme/`。桌面版本号以 `app/src-tauri/tauri.conf.json` 为准。
 
 ## 素材清单
 

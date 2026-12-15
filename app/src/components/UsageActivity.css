@@ -36,6 +36,8 @@
 .activity-days { font: 10px/1 'Segoe UI', sans-serif; color: var(--activity-label); align-items: center; }
 .activity-grid > div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .activity-grid span { display: grid; place-items: center; }
+.activity-grid span[title] { cursor: pointer; }
+.activity-grid span[title]:hover::before { outline: 2px solid var(--sm-accent); outline-offset: 1px; }
 .activity-grid span::before {
   content: '';
   height: 66%;
@@ -91,7 +93,7 @@
 .activity-notice { margin: 0; padding: var(--activity-inset); font-size: 13px; color: var(--activity-label); }
 .activity-notice button { background: none; border: 0; color: var(--accent-11); margin-left: 6px; }
 @container (max-width: 440px) {
-  .activity-foot:has(> span) .activity-legend { display: none; }
+  .activity-foot { flex-wrap: wrap; }
   .activity-foot { font-size: 11px; }
 }
 @container (max-width: 295px) {

@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import type {ClipboardEvent, KeyboardEvent as ReactKeyboardEvent} from 'react';
 import {AlertDialog, Button, Dialog, DropdownMenu, IconButton, TextArea, TextField} from '@radix-ui/themes';
-import {Cross2Icon, DotsHorizontalIcon, DownloadIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReaderIcon, TrashIcon} from '@radix-ui/react-icons';
+import {ChevronDownIcon, Cross2Icon, DotsHorizontalIcon, DownloadIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReaderIcon, TrashIcon} from '@radix-ui/react-icons';
 import {useDesktop} from '../services/DesktopProvider';
 import {errorMessage} from '../services/bridge';
 import type {DictionaryEntry, DictionarySnapshot} from '../services/contracts';
@@ -13,11 +14,89 @@ import './dictionary.css';
 type Editor = {kind: 'single' | 'bulk'; id?: string; text: string; initialText: string; version: number; conflict: boolean};
 type DeleteIntent = {entry: DictionaryEntry; version: number; conflict: boolean};
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+const sortLabels = {default: '默认顺序', recent: '最近修改', name: '拼音排序', space: '占用空间'};
+type SortKey = keyof typeof sortLabels;
+const byName = new Intl.Collator('zh-CN', {numeric: true, sensitivity: 'base'});
+const modifiedDate = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium'});
+const utf8 = new TextEncoder();
+
+// In a non-empty list a term takes up its JSON representation and one comma.
+// Removing the final entry also removes the prompt and brackets.
+function entryBytes(entry: DictionaryEntry, total: number) {
+  return total === 1 ? dictionaryContextBytes([entry.term]) : utf8.encode(JSON.stringify(entry.term)).length + 1;
+}
+
+function visibleEntries(entries: DictionaryEntry[], search: string, sort: SortKey) {
+  const matches = search ? entries.filter(entry => dictionarySearchKey(entry.term).includes(search)) : entries;
+  if (sort === 'default') return matches;
+  const score = (entry: DictionaryEntry) => sort === 'space' ? entryBytes(entry, entries.length) : Date.parse(entry.updatedAt) || 0;
+  if (sort === 'name') return [...matches].sort((a, b) => byName.compare(a.term, b.term));
+  return matches.map(entry => ({entry, score: score(entry)})).sort((a, b) => b.score - a.score).map(row => row.entry);
+}
+
+// Map the normalized match back to the original graphemes, e.g. ﬃ, a combining
+// accent or a full-width form. Never change the spelling shown to the user.
+function highlightTerm(term: string, search: string) {
+  if (!search) return term;
+  const start = dictionarySearchKey(term).indexOf(search);
+  if (start < 0) return term;
+  let offset = 0, from = 0;
+  for (const {segment, index} of graphemes.segment(term)) {
+    if (offset <= start) from = index;
+    offset += dictionarySearchKey(segment).length;
+    if (offset >= start + search.length) {
+      const end = index + segment.length;
+      return <>{term.slice(0, from)}<mark>{term.slice(from, end)}</mark>{term.slice(end)}</>;
+    }
+  }
+  return term;
+}
+
+// This local hint is intentionally limited to exact matches. Native folding
+// remains authoritative; pass every line to the application unchanged.
+function BatchPreview({entries, terms}: {entries: DictionaryEntry[]; terms: string[]}) {
+  const seen = new Set(entries.map(entry => entry.term));
+  const duplicates: string[] = [];
+  for (const term of terms) {
+    if (seen.has(term)) duplicates.push(term);
+    seen.add(term);
+  }
+  return (
+    <div className="dictionary-batch-preview">
+      <strong role="status">预计新增 {terms.length - duplicates.length} 条 · 完全重复 {duplicates.length} 条</strong>
+      {duplicates.length > 0 && <p title={duplicates.join('、')}>重复行含 {duplicates.slice(0, 3).join('、')}{duplicates.length > 3 && ' 等'}</p>}
+      <p>保存时还会合并大小写等写法不同的重复词。</p>
+    </div>
+  );
+}
+
+function DictionaryBook() {
+  return (
+    <svg className="dictionary-book" viewBox="0 0 92 78" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="dictionary-cover" x1="12" y1="4" x2="69" y2="50" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#83a9ff"/><stop offset=".55" stopColor="#477aff"/><stop offset="1" stopColor="#2f58de"/>
+        </linearGradient>
+      </defs>
+      <g transform="translate(16 1) rotate(14 30 37)">
+        <path d="M10 13 57 5l2 54a3 3 0 0 1-2 3L13 70q-9 1-9-6V20q0-6 6-7Z" fill="#1c42b1"/>
+        <path d="M12 59 56 51v9l-44 8q-5 .5-5-4t5-5Z" fill="#fff"/>
+        <path d="m12 64 44-8m-42 10 42-8" stroke="#c8d4ea" strokeWidth="1.2"/>
+        <path d="m37 59 8-1v12l-4-2-4 4Z" fill="#f7b448"/>
+        <path d="M4 63V17q0-6 7-7l44-8q3-.5 3 3v45q0 3-3 3l-44 8q-5 0-7 2Z" fill="url(#dictionary-cover)"/>
+        <path d="M12 10v50" stroke="#295add" strokeWidth="2"/>
+        <path d="M14 10v49" stroke="#fff" strokeOpacity=".28"/>
+        <path d="m26 43 9-24 10 20m-16-4 13-2" stroke="white" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round"/>
+      </g>
+    </svg>
+  );
+}
 
 export function DictionaryPage() {
   const {available, dictionary, command, acceptDictionary} = useDesktop();
   const navigation = useNavigationGuard();
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortKey>('default');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [deleteIntent, setDeleteIntent] = useState<DeleteIntent | null>(null);
   const [loading, setLoading] = useState(available);
@@ -30,21 +109,27 @@ export function DictionaryPage() {
   const mounted = useRef(false), readRun = useRef(0), actionPending = useRef(false);
   const input = useRef<HTMLInputElement>(null), bulkInput = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const library = useRef<HTMLElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null), searchInput = useRef<HTMLInputElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const editButtons = useRef(new Map<string, HTMLButtonElement>()), deleteButtons = useRef(new Map<string, HTMLButtonElement>());
-  const keepButton = useRef<HTMLButtonElement>(null), editorOrigin = useRef<HTMLButtonElement | null>(null);
+  const keepButton = useRef<HTMLButtonElement>(null), editorOrigin = useRef<HTMLElement | null>(null);
   const snapshotRef = useRef(dictionary);
   snapshotRef.current = dictionary;
   const dirty = Boolean(editor && editor.text !== editor.initialText);
   const entries = dictionary?.entries ?? [];
   const usedBytes = useMemo(() => dictionaryContextBytes(entries.map(entry => entry.term)), [entries]);
   const search = dictionarySearchKey(query.trim());
-  const filtered = useMemo(() => search ? entries.filter(entry => dictionarySearchKey(entry.term).includes(search)) : entries, [entries, search]);
+  const filtered = useMemo(() => visibleEntries(entries, search, sort), [entries, search, sort]);
+  const exactMatch = search ? filtered.find(entry => dictionarySearchKey(entry.term) === search) : undefined;
+  const canAddSearch = Boolean(search && !exactMatch && !dictionaryTermError(query));
   const batch = parseDictionaryLines(editor?.text ?? '');
   const validation = editor?.kind === 'bulk' ? batch.error : dictionaryTermError(editor?.text ?? '');
+  const showValidation = Boolean(validation && (triedSave || editor?.text.trim()));
   const draftCapacity = editor && !validation ? dictionaryDraftCapacity(entries, editor.kind === 'bulk' ? {kind: 'bulk', terms: batch.terms} : {kind: 'single', id: editor.id, text: editor.text}) : null;
   const editorStale = Boolean(editor && dictionary && editor.version !== dictionary.version);
+  const draftKey = editor?.kind === 'single' && !validation && dictionarySearchKey(editor.text.trim());
+  const matchingTerm = draftKey && entries.find(entry => entry.id !== editor?.id && dictionarySearchKey(entry.term) === draftKey);
 
   const read = useCallback(async (): Promise<DictionarySnapshot | null> => {
     if (!available) return null;
@@ -131,7 +216,7 @@ export function DictionaryPage() {
       focusInView(target?.isConnected ? target : listHeading.current);
     });
   }
-  function openEditor(kind: Editor['kind'], entry?: DictionaryEntry, trigger?: HTMLButtonElement, prefill = '') {
+  function openEditor(kind: Editor['kind'], entry?: DictionaryEntry, trigger?: HTMLElement, prefill = '') {
     if (!dictionary || busy) return;
     navigation.request(() => {
       const current = snapshotRef.current;
@@ -145,6 +230,42 @@ export function DictionaryPage() {
     });
   }
   function closeEditor() {if (!busy) navigation.request(() => {setEditor(null); setActionError(''); setTriedSave(false); focusAfterRender(() => editorOrigin.current);});}
+  function pasteWords(event: ClipboardEvent<HTMLInputElement>) {
+    if (!editor || busy) return;
+    const pasted = event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+    if (!pasted.trim().includes('\n')) return;
+    event.preventDefault();
+    if (editor.id) {
+      setActionError('编辑时只能粘贴一个词条。添加多个词请用「批量添加」。');
+      return;
+    }
+    const {selectionStart, selectionEnd} = event.currentTarget;
+    const before = editor.text.slice(0, selectionStart ?? editor.text.length);
+    const after = editor.text.slice(selectionEnd ?? editor.text.length);
+    const text = [before, pasted, after].filter(Boolean).join('\n');
+    setEditor({...editor, kind: 'bulk', text, initialText: ''});
+    setActionError('');
+    setTriedSave(false);
+  }
+  function showFirstRow() {
+    // A sticky toolbar may still be halfway down a long list after filtering.
+    const root = library.current;
+    const scroller = root?.closest('.app-main');
+    if (root && scroller && root.getBoundingClientRect().top < scroller.getBoundingClientRect().top) {
+      root.scrollIntoView({block: 'start'});
+    }
+  }
+  function moveInGrid(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+    const grid = event.currentTarget.closest('.dictionary-list');
+    if (!grid || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+    const next = {ArrowUp: index - columns, ArrowDown: index + columns, ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: filtered.length - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    if (next < 0) focusInView(searchInput.current);
+    else if (filtered[next]) focusInView(editButtons.current.get(filtered[next].id) ?? null);
+  }
   function closeDelete() {
     if (busy) return;
     const id = deleteIntent?.entry.id;
@@ -205,12 +326,12 @@ export function DictionaryPage() {
 
   const capacityWarning = Boolean(draftCapacity && (draftCapacity.remainingBytes < 0 || draftCapacity.entries > dictionaryLimits.entries));
   const capacityNotice = dictionary && (usedBytes >= 3200 || entries.length >= 180);
-  const editorDescription = editor?.kind === 'bulk' ? '每行一个词，重复词会自动跳过。' : editor?.id ? '保留你希望识别出的拼写。' : '添加常用的人名、产品名或专业术语。';
+  const editorDescription = editor?.kind === 'bulk' ? '每行一个词，重复词会自动跳过。' : editor?.id ? '保留你希望识别出的拼写。' : '输入一个词，或粘贴多行自动转为批量添加。';
   const readFailure = readError && <div className="dictionary-error" role="alert"><p>{readError}</p><Button variant="soft" color="gray" disabled={loading || busy} onClick={() => void reload()}>重新读取</Button></div>;
 
   return <div className="dictionary-page">
     <header className="dictionary-heading">
-      <div className="page-heading"><h1 ref={heading} tabIndex={-1}>个人词典</h1><p>添加常用人名、产品名或术语，帮助识别准确拼写。</p></div>
+      <div className="page-heading"><h1 ref={heading} tabIndex={-1}>个人词典</h1><p>让语音识别更熟悉你常用的人名和术语。</p></div>
       <div className="dictionary-heading-actions">
         <Button className="dictionary-import" variant="soft" color="gray" loading={importingTypeless} aria-label={importingTypeless ? '正在导入 Typeless 词汇' : '导入 Typeless'} aria-busy={importingTypeless} title="读取本机缓存的 Typeless 词汇；如刚修改过词典，请先在 Typeless 中打开词典页。" disabled={!available || !dictionary || busy || Boolean(editor || deleteIntent)} onClick={() => void importTypeless()}><DownloadIcon/>{importingTypeless ? '正在导入…' : '导入 Typeless'}</Button>
         <Button ref={addButton} className="dictionary-add sm-tactile" disabled={!available || !dictionary || busy} onClick={event => openEditor('single', undefined, event?.currentTarget)}><PlusIcon/>新词</Button>
@@ -222,21 +343,44 @@ export function DictionaryPage() {
     {!editor && !deleteIntent && actionError && <p className="dictionary-error" role="alert">{actionError}</p>}
 
     <div className="dictionary-workspace">
-      <section className="dictionary-library" aria-labelledby="dictionary-list-title" aria-busy={loading || busy}>
+      <section ref={library} className="dictionary-library" aria-labelledby="dictionary-list-title" aria-busy={loading || busy}>
         <div className="dictionary-list-toolbar">
           <h2 ref={listHeading} tabIndex={-1} id="dictionary-list-title" aria-live="polite" aria-atomic="true">{search ? '搜索结果' : '全部词条'}<span>{dictionary ? filtered.length : '—'}</span></h2>
-          <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" aria-keyshortcuts="Control+F" value={query} placeholder="搜索词条" onChange={event => setQuery(event.target.value)}
+          <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" aria-keyshortcuts="Control+F" aria-description="按向下键进入结果，用方向键选词。没有结果时按回车添加。" value={query} placeholder="搜索词条" onChange={event => {showFirstRow(); setQuery(event.target.value);}}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Escape' && query) {event.preventDefault(); setQuery('');}
+              if (event.key === 'Escape' && query) {event.preventDefault(); showFirstRow(); setQuery('');}
               if (event.key === 'ArrowDown' && filtered.length) {event.preventDefault(); focusInView(editButtons.current.get(filtered[0].id) ?? null);}
+              if (event.key === 'Enter' && search && !busy && available) {
+                event.preventDefault();
+                if (exactMatch || filtered.length === 1) openEditor('single', exactMatch ?? filtered[0], event.currentTarget);
+                else if (!filtered.length && canAddSearch) openEditor('single', undefined, event.currentTarget, query.trim());
+                else if (filtered.length) focusInView(editButtons.current.get(filtered[0].id) ?? null);
+              }
             }}>
             <TextField.Slot><MagnifyingGlassIcon/></TextField.Slot>
             {!query && <TextField.Slot side="right"><kbd aria-hidden="true">Ctrl + F</kbd></TextField.Slot>}
-            {query && <TextField.Slot side="right"><IconButton size="1" variant="ghost" color="gray" aria-label="清除搜索" onClick={() => {setQuery(''); focusAfterRender(() => searchInput.current);}}><Cross2Icon/></IconButton></TextField.Slot>}
+            {query && <TextField.Slot side="right"><IconButton size="1" variant="ghost" color="gray" aria-label="清除搜索" onClick={() => {showFirstRow(); setQuery(''); focusAfterRender(() => searchInput.current);}}><Cross2Icon/></IconButton></TextField.Slot>}
           </TextField.Root>
+          {dictionary && <DropdownMenu.Root>
+            <DropdownMenu.Trigger>
+              <Button variant="ghost" color="gray" className="dictionary-sort" aria-label={'词条排序，' + sortLabels[sort]}>
+                {sortLabels[sort]}<ChevronDownIcon/>
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content size="2" align="end">
+              <DropdownMenu.RadioGroup value={sort} onValueChange={next => {showFirstRow(); setSort(next as SortKey);}}>
+                {(Object.keys(sortLabels) as SortKey[]).map(key => (
+                  <DropdownMenu.RadioItem key={key} value={key}>{sortLabels[key]}</DropdownMenu.RadioItem>
+                ))}
+              </DropdownMenu.RadioGroup>
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>}
         </div>
-        <div className="dictionary-results sm-dotted">
+        {canAddSearch && filtered.length > 0 && <button type="button" className="dictionary-add-search" disabled={!available || busy} onClick={event => openEditor('single', undefined, event.currentTarget, query.trim())}>
+          <PlusIcon/> <span>添加“{query.trim()}”</span>
+        </button>}
+        <div className="dictionary-results">
           {loading && !dictionary ? <div className="dictionary-empty" role="status"><p>正在读取词库…</p></div>
             : !dictionary ? <div className="dictionary-empty" role="status"><ReaderIcon/><h3>{available ? '暂时无法显示词库' : '词汇会保存在桌面应用中'}</h3><p>{available ? '重新读取后，你的词条会出现在这里。' : '打开 SpeakMode，即可查看和添加常用词。'}</p></div>
             : filtered.length === 0 ? <div className="dictionary-empty" role="status">
@@ -248,9 +392,17 @@ export function DictionaryPage() {
                 {(!search || !dictionaryTermError(query)) && <Button className="sm-tactile" variant="soft" disabled={!available || busy} onClick={event => openEditor('single', undefined, event?.currentTarget, query.trim())}><PlusIcon/>{search ? '添加这个词' : '添加第一个词条'}</Button>}
               </div>
             </div>
-            : <ul className="dictionary-list">{filtered.map(entry => <li key={entry.id} className="dictionary-row">
-              <button className="dictionary-word" ref={element => {if (element) editButtons.current.set(entry.id, element); else editButtons.current.delete(entry.id);}} disabled={!available || busy} aria-label={'编辑词条 ' + entry.term} title={entry.term} onClick={event => openEditor('single', entry, event?.currentTarget)}>
-                <span className="dictionary-word-mark" aria-hidden="true"><span>{graphemes.segment(entry.term).containing(0)?.segment}</span><Pencil2Icon/></span><span className="dictionary-word-text">{entry.term}</span>
+            : <ul className="dictionary-list">{filtered.map((entry, index) => <li key={entry.id} className="dictionary-row">
+              <button className="dictionary-word" ref={element => {if (element) editButtons.current.set(entry.id, element); else editButtons.current.delete(entry.id);}}
+                disabled={!available || busy} aria-label={'编辑词条 ' + entry.term} title={entry.term}
+                aria-describedby={sort === 'space' || (sort === 'recent' && Number.isFinite(Date.parse(entry.updatedAt))) ? 'dictionary-info-' + index : undefined}
+                onClick={event => openEditor('single', entry, event?.currentTarget)} onKeyDown={event => moveInGrid(event, index)}>
+                <span className="dictionary-word-mark" aria-hidden="true"><span>{graphemes.segment(entry.term).containing(0)?.segment}</span><Pencil2Icon/></span>
+                <span className="dictionary-word-body">
+                  <span className="dictionary-word-text">{highlightTerm(entry.term, search)}</span>
+                  {sort === 'recent' && Number.isFinite(Date.parse(entry.updatedAt)) && <time id={'dictionary-info-' + index} dateTime={entry.updatedAt}>{modifiedDate.format(Date.parse(entry.updatedAt))}</time>}
+                  {sort === 'space' && <span id={'dictionary-info-' + index} className="dictionary-entry-bytes">{entryBytes(entry, entries.length)} 字节</span>}
+                </span>
               </button>
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger><IconButton className="dictionary-word-menu" ref={element => {if (element) deleteButtons.current.set(entry.id, element); else deleteButtons.current.delete(entry.id);}} variant="ghost" color="gray" disabled={!available || busy} aria-label={'词条操作 ' + entry.term}><DotsHorizontalIcon/></IconButton></DropdownMenu.Trigger>
@@ -265,16 +417,20 @@ export function DictionaryPage() {
       </section>
       {dictionary && <aside className="dictionary-library-footer" aria-label="词库管理">
         <div className="dictionary-budget" data-warning={Boolean(capacityNotice)}>
+          <DictionaryBook/>
           <h2>词库用量</h2>
-          <div className="dictionary-capacity">
-            <div className="dictionary-capacity-label"><span>词条</span><span><strong>{entries.length}</strong> / {dictionaryLimits.entries}</span></div>
-            <meter aria-label="词条数量" min={0} max={dictionaryLimits.entries} value={entries.length}/>
+          <p>下次录音生效</p>
+          <div className="dictionary-meters">
+            <div className="dictionary-capacity">
+              <div className="dictionary-capacity-label"><span>词条</span><span><strong>{entries.length}</strong> / {dictionaryLimits.entries}</span></div>
+              <meter aria-label="词条数量" min={0} max={dictionaryLimits.entries} value={entries.length}/>
+            </div>
+            <div className="dictionary-capacity">
+              <div className="dictionary-capacity-label"><span>字节</span><span><strong>{usedBytes}</strong> / {dictionaryLimits.contextBytes}</span></div>
+              <meter aria-label="词库容量" min={0} max={dictionaryLimits.contextBytes} value={usedBytes}/>
+            </div>
           </div>
-          <div className="dictionary-capacity">
-            <div className="dictionary-capacity-label"><span>字节</span><span><strong>{usedBytes}</strong> / {dictionaryLimits.contextBytes}</span></div>
-            <meter aria-label="词库容量" min={0} max={dictionaryLimits.contextBytes} value={usedBytes}/>
-          </div>
-          <p>{capacityNotice ? '词库接近上限，可以整理不常用的词条。' : '修改会在下一次录音时生效。'}</p>
+          {capacityNotice && <p className="dictionary-budget-warning">词库接近上限，可以按占用空间排序，整理较长的词条。</p>}
           <details className="dictionary-library-details"><summary>词库说明</summary><div className="dictionary-library-notes">
             <p>词条作为提示提交给当前语音识别服务，不会强制替换结果，也不会自动从历史中添加。</p>
             <p>从 Typeless 导入会读取本机最近缓存的词汇，原词库保持不变。如刚修改过 Typeless 词典，请先打开它的词典页更新，再回来导入。</p>
@@ -283,7 +439,7 @@ export function DictionaryPage() {
         </div>
         <div className="dictionary-batch">
           <h2>一次添加多个词</h2>
-          <p>每行一个词，重复词会跳过。</p>
+          <p>每行一个词，可预览重复项。</p>
           <Button disabled={!available || busy} onClick={event => openEditor('bulk', undefined, event.currentTarget)}><PlusIcon/>批量添加</Button>
         </div>
       </aside>}
@@ -295,15 +451,28 @@ export function DictionaryPage() {
           <Dialog.Title>{editor.kind === 'bulk' ? '批量添加' : editor.id ? '编辑词条' : '添加到词典'}</Dialog.Title>
           <Dialog.Description className="dictionary-dialog-description">{editorDescription}</Dialog.Description>
           <form noValidate onSubmit={event => {event.preventDefault(); void save().catch(() => {});}} onKeyDown={event => {
-            if (event.target === bulkInput.current && event.ctrlKey && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if (event.target === bulkInput.current && event.ctrlKey && event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
               if (!busy && editor.text.trim()) event.currentTarget.requestSubmit();
             }
           }}>
             <label className="dictionary-field-label" htmlFor="dictionary-term">{editor.kind === 'bulk' ? '每行一个词条' : '词条'}</label>
-            {editor.kind === 'bulk' ? <TextArea ref={bulkInput} id="dictionary-term" value={editor.text} disabled={busy} placeholder={'SpeakMode\n人机交互\nPolyU'} rows={5} aria-invalid={triedSave && Boolean(validation)} aria-describedby={'dictionary-field-help' + (triedSave && validation ? ' dictionary-field-error' : '')} onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/> : <TextField.Root ref={input} id="dictionary-term" value={editor.text} disabled={busy} placeholder="输入新词，例如 SpeakMode" aria-invalid={triedSave && Boolean(validation)} aria-describedby={'dictionary-field-help' + (triedSave && validation ? ' dictionary-field-error' : '')} onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/>}
-            <div className="dictionary-field-meta"><p id="dictionary-field-help">{editor.kind === 'bulk' ? '空行忽略。按 Ctrl + Enter 整批保存。' : '保留原有拼写与大小写。'}</p><span>{editor.kind === 'bulk' ? batch.terms.length + ' / 200 行' : Array.from(editor.text.trim()).length + ' / 80'}</span></div>
-            {triedSave && validation && <p id="dictionary-field-error" className="dictionary-field-error" role="alert">{validation}</p>}
+            {editor.kind === 'bulk' ? (
+              <TextArea ref={bulkInput} id="dictionary-term" value={editor.text} disabled={busy} placeholder={'SpeakMode\n人机交互\nPolyU'} rows={5}
+                aria-invalid={showValidation} aria-describedby={'dictionary-field-help' + (showValidation ? ' dictionary-field-error' : '')}
+                onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/>
+            ) : (
+              <TextField.Root ref={input} id="dictionary-term" value={editor.text} disabled={busy} onPaste={pasteWords} placeholder="输入新词，例如 SpeakMode"
+                aria-invalid={showValidation} aria-describedby={'dictionary-field-help' + (showValidation ? ' dictionary-field-error' : '')}
+                onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/>
+            )}
+            <div className="dictionary-field-meta">
+              <p id="dictionary-field-help">{editor.kind === 'bulk' ? 'Ctrl + Enter 整批保存' : '保留原有拼写与大小写。'}</p>
+              <span>{editor.kind === 'bulk' ? batch.terms.length + ' / ' + dictionaryLimits.entries + ' 行' : Array.from(editor.text.trim()).length + ' / ' + dictionaryLimits.termScalars}</span>
+            </div>
+            {showValidation && <p id="dictionary-field-error" className="dictionary-field-error" role="alert">{validation}</p>}
+            {editor.kind === 'bulk' && !validation && <BatchPreview entries={entries} terms={batch.terms}/>}
+            {matchingTerm && <p className="dictionary-current-value" role="status">词库中已有相近的写法“{matchingTerm.term}”。保存时会检查是否重复。</p>}
             {editorStale && <p className="dictionary-field-error" role="alert">词库已更新，保存时会核对最新版本。</p>}
             {editor.conflict && editor.id && <p className="dictionary-current-value">{dictionary?.entries.find(entry => entry.id === editor.id) ? '当前已保存：' + dictionary.entries.find(entry => entry.id === editor.id)!.term : '此词条已被删除。草稿仍保留，可复制后重新添加。'}</p>}
             {readFailure}

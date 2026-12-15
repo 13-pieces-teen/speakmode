@@ -1,0 +1,254 @@
+section.personalization-statistics {
+  container: usage-stats / inline-size;
+  min-width: 0;
+  padding: clamp(16px, 1.7vw, 22px);
+  border: 1px solid var(--sm-line);
+  border-radius: 18px;
+  background: var(--sm-paper);
+  color: var(--sm-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.personalization-statistics > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.personalization-statistics > header h2 {
+  margin: 0 auto 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--sm-ink);
+}
+
+.personalization-statistics > header .rt-SelectTrigger {
+  margin: 0;
+  padding-inline: 12px;
+  min-height: 32px;
+  border-radius: 99px;
+  background: var(--sm-mist);
+  font-size: 13px;
+}
+
+.personalization-statistics :is(.stats-refresh, .stats-actions button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 99px;
+  color: var(--sm-secondary);
+  background: transparent;
+}
+
+.personalization-statistics .stats-refresh {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--sm-muted);
+}
+
+.personalization-statistics .stats-refresh:disabled {
+  opacity: 0.45;
+}
+.personalization-statistics :is(.stats-refresh, .stats-actions button, header .rt-SelectTrigger):enabled:hover {
+  color: var(--sm-ink);
+  background: var(--sm-hover);
+}
+
+.personalization-statistics > [role='status'],
+.personalization-statistics .personalization-metrics[data-empty] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 12px 0 0;
+  color: var(--sm-muted);
+}
+
+.personalization-statistics .personalization-metrics p {
+  margin: 0;
+}
+.personalization-statistics .stats-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  color: #944521;
+}
+
+.personalization-statistics .personalization-metrics:not([data-empty]) {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.personalization-statistics .personalization-metrics > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--sm-muted);
+}
+
+.personalization-statistics .personalization-metrics > div + div {
+  border-left: 1px solid var(--sm-line);
+  padding-left: 4cqi;
+}
+
+.personalization-statistics .personalization-metrics strong {
+  font-size: 25px;
+  line-height: 1.3;
+  color: var(--sm-ink);
+  font-weight: 650;
+}
+
+.personalization-statistics .personalization-metrics small {
+  font-size: 13px;
+  color: var(--sm-muted);
+  font-weight: 400;
+}
+
+.personalization-statistics .stats-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0 0 14px;
+}
+
+.personalization-statistics .stats-feedback span::before {
+  content: '';
+  display: inline-block;
+  margin: 0 7px 2px 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sm-accent);
+}
+.personalization-statistics .stats-feedback span:nth-child(2)::before {
+  background: #a4a5ad;
+}
+.personalization-statistics .stats-feedback span:nth-child(3)::before {
+  background: #d38a49;
+}
+
+.personalization-statistics .stats-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: -6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sm-line);
+}
+
+.personalization-statistics .stats-actions button {
+  min-height: 32px;
+  text-align: left;
+  padding: 4px 10px;
+}
+
+.personalization-statistics .stats-actions button:last-child {
+  margin-left: auto;
+}
+.personalization-statistics .stats-actions button[aria-expanded='true'] {
+  background: var(--sm-mist);
+  color: var(--sm-ink);
+}
+.personalization-statistics .stats-actions button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.personalization-statistics .stats-notes,
+.personalization-statistics .stats-scenes,
+.personalization-statistics .personalization-records {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.personalization-statistics .stats-notes p {
+  margin: 4px 0;
+}
+.personalization-statistics .stats-breakdown,
+.personalization-statistics .stats-scenes li,
+.personalization-statistics .personalization-records > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  padding-block: 10px;
+  color: var(--sm-ink);
+}
+
+.personalization-statistics .stats-breakdown + .stats-breakdown,
+.personalization-statistics .stats-scenes li + li,
+.personalization-statistics .personalization-records > div + div {
+  border-top: 1px solid var(--sm-line);
+}
+.personalization-statistics .stats-breakdown strong {
+  flex-basis: 100%;
+}
+.personalization-statistics .stats-breakdown span,
+.personalization-statistics .stats-scenes small,
+.personalization-statistics .personalization-records :is(time, small) {
+  color: var(--sm-muted);
+  font-size: 12px;
+}
+.personalization-statistics .stats-scenes small,
+.personalization-statistics .personalization-records small {
+  flex-basis: 100%;
+}
+.personalization-statistics .personalization-records time {
+  margin-left: auto;
+}
+.personalization-statistics .stats-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+@container usage-stats (max-width: 510px) {
+  .personalization-statistics .personalization-metrics:not([data-empty]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .personalization-statistics .personalization-metrics > div {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .personalization-statistics .personalization-metrics > div + div {
+    padding: 0;
+    border: 0;
+  }
+  .personalization-statistics .personalization-metrics strong {
+    font-size: 18px;
+  }
+  .personalization-statistics .stats-actions {
+    column-gap: 2px;
+  }
+  .personalization-statistics .stats-actions button:last-child,
+  .personalization-statistics .personalization-records time {
+    margin-left: 0;
+  }
+}
+
+@container usage-stats (max-width: 360px) {
+  .personalization-statistics .stats-actions button {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .personalization-statistics .personalization-records > div {
+    display: grid;
+  }
+}

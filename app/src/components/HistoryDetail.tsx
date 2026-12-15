@@ -4,6 +4,7 @@ import {ArrowLeftIcon,ChevronDownIcon,ChevronUpIcon,ClockIcon,InfoCircledIcon,Pe
 import {characterDiff,type Candidate,type Dictation,type Mode} from '../model';
 import {ModeBadge,ModeSelector,RecordText} from './ui';
 import {CopyAction} from './CopyAction';
+import {HistoryReader,findMatches} from './HistoryReader';
 import {focusInView} from './focusInView';
 import {useModes} from '../hooks/useModes';
 import {isPersonalMode} from '../modes';
@@ -22,8 +23,8 @@ function WritingReference({receipt}:{receipt:WritingReceipt}) {
  const scene={general:'按内容判断',chat:'聊天消息',document:'文档写作',email:'邮件沟通',technical:'技术沟通'}[receipt.scene];
  return <p className="history-writing-reference">成稿参考：{[scene,receipt.language==='english'?'英文成稿':'跟随口述语言',receipt.contextUsed?'已参考输入位置':''].filter(Boolean).join(' · ')}</p>;
 }
-interface Props {record:Dictation;onBack:()=>void}
-export function HistoryDetail({record,onBack}:Props) {
+interface Props {record:Dictation;onBack:()=>void;keyword?:string}
+export function HistoryDetail({record,onBack,keyword=''}:Props) {
  const actions=useDictations(),desktop=useDesktop(),{findMode}=useModes(),navigation=useNavigationGuard();
  const [compareOpen,setCompareOpen]=useState(false),[modeOpen,setModeOpen]=useState(false),[draftMode,setDraftMode]=useState<Mode>(record.mode),[candidate,setCandidate]=useState<Candidate|null>(null);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(''),[editing,setEditing]=useState(false),[editText,setEditText]=useState(''),[deleteOpen,setDeleteOpen]=useState(false);
@@ -40,6 +41,15 @@ export function HistoryDetail({record,onBack}:Props) {
  recordRef.current=record;actionsRef.current=actions;
  const panelId=useId(),candidateId=useId(),compareId=useId(),correctionId=useId(),deleteId=useId();
  const output=record.detail?.output,source=record.detail?.source;
+ const currentText=useMemo(()=>record.current.join('\n\n'),[record.current]);
+ const originalText=useMemo(()=>record.source.join('\n\n'),[record.source]);
+ const canSwitch=Boolean(output && source);
+ const matchesCurrent=useMemo(()=>keyword && findMatches(currentText,keyword,1).length>0,[currentText,keyword]);
+ const matchesOriginal=useMemo(()=>keyword && findMatches(originalText,keyword,1).length>0,[originalText,keyword]);
+ const [sourceView,setSourceView]=useState(Boolean(canSwitch && !matchesCurrent && matchesOriginal));
+ const showingOriginal=!output || (canSwitch && sourceView && !editing && !correcting);
+ const visibleText=showingOriginal?originalText:currentText;
+ const charCount=useMemo(()=>Array.from(visibleText.replace(/\s/g,'')).length,[visibleText]);
  const recovery=desktop.session;
  const reviewableRecovery=!output&&source?.complete&&recovery?.workerReleased===true&&['failed','incomplete'].includes(recovery.state.toLowerCase())
   &&(recovery.sessionId??recovery.id)===record.id&&recovery.generation===record.detail?.session.generation&&recovery.sourceRevisionId===source.id&&recovery.recoveryCandidateId
@@ -104,6 +114,7 @@ export function HistoryDetail({record,onBack}:Props) {
  const editTrigger=useRef<HTMLButtonElement>(null);
  const canSaveEdit=editing&&dirty&&!busy&&Boolean(editText.trim());
  function startEdit(){
+  setSourceView(false);
   editBaseline.current=record;
   setEditText(record.current.join('\n\n'));
   setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');
@@ -129,17 +140,22 @@ export function HistoryDetail({record,onBack}:Props) {
    <div className="history-title-block">
     <div className="history-record-heading-row">
      <h2 ref={heading} className="history-record-heading" tabIndex={-1}>
-      {editing?'编辑当前文本':output?'当前文本':'识别稿'}
+      {editing?'编辑当前文本':showingOriginal?'识别稿':'当前文本'}
      </h2>
      <ModeBadge mode={record.mode} resolved={record.resolved} name={record.modeName} sourceState={record.sourceState} receipt={output?.writingReceipt}/>
     </div>
     <div className="history-record-date">
      <time><ClockIcon aria-hidden="true"/>{record.date} {record.time}</time>
      {duration && <span><TimerIcon aria-hidden="true"/>{duration}</span>}
+     <span>{editing ? Array.from(editText.replace(/\s/g,'')).length : charCount} 字</span>
      {record.temporary && <span>临时结果，不保存正文</span>}
     </div>
    </div>
-   {!editing&&<CopyAction record={record} label="复制文本"/>}
+   {!editing&&<CopyAction record={record} sourceOnly={showingOriginal} label={showingOriginal&&output?'复制识别稿':'复制文本'}/>}
+   {canSwitch&&!editing&&!correcting&&<div className="history-text-tabs" role="group" aria-label="查看版本">
+    <button type="button" aria-pressed={!showingOriginal} onClick={()=>setSourceView(false)}>成稿</button>
+    <button type="button" aria-pressed={showingOriginal} onClick={()=>setSourceView(true)}>识别稿</button>
+   </div>}
   </header>
   <div className="history-reading-layout">
    <div className="history-current">
@@ -155,13 +171,17 @@ export function HistoryDetail({record,onBack}:Props) {
       <Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={cancelEdit}>取消修改</Button>
       <Button aria-keyshortcuts="Control+s" disabled={!canSaveEdit} loading={busy==='edit'} onClick={submitEdit}>保存修改</Button>
      </div>
-    </div>:<RecordText record={record}/>}
+    </div>:keyword?<HistoryReader key={String(showingOriginal)+record.revision} text={visibleText} keyword={keyword}
+      other={showingOriginal?'成稿':'识别稿'}
+      showOther={canSwitch&&!correcting&&(showingOriginal?matchesCurrent:matchesOriginal)?()=>setSourceView(!showingOriginal):undefined}/>
+      :showingOriginal&&output?<div className="record-text">{record.source.map((text,i)=><p key={i}>{text}</p>)}</div>:<RecordText record={record}/>}
    </div>
   </div>
   {reviewableRecovery&&!candidate&&<section className="history-mode-panel" aria-label="核对整理候选"><h3 className="section-title">已有整理候选可核对</h3><p>对照完整识别稿，核对或编辑候选后保存为本地结果。</p><Button ref={recoveryTrigger} disabled={!desktop.available||Boolean(busy)||editing||correcting} loading={busy==='recoveryCandidate'} onClick={()=>void reviewRecovery()}>核对整理候选</Button></section>}
+  {showingOriginal&&output&&<p className="history-original-note">识别稿只读，手动修改和纠正词条会作用于成稿。</p>}
   <div className="history-quick-actions">
    <Button ref={editTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} onClick={startEdit}><Pencil2Icon/>手动修改</Button>
-   <Button ref={correctionTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} aria-expanded={correcting} aria-controls={correctionId} onClick={()=>{setCorrecting(true);setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');}}><ReaderIcon/>纠正词条</Button>
+   <Button ref={correctionTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} aria-expanded={correcting} aria-controls={correctionId} onClick={()=>{setCorrecting(true);setSourceView(false);setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');}}><ReaderIcon/>纠正词条</Button>
     <Button ref={modeTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!source?.complete} aria-expanded={modeOpen} aria-controls={panelId} onClick={()=>{setDraftMode(isPersonalMode(record.mode)&&!findMode(record.mode)?'自动':record.mode);setDeleteOpen(false);setModeOpen(!modeOpen);}}>换种整理{modeOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
   </div>
   <details className="history-more"><summary>更多操作与本次参考</summary>

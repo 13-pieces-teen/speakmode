@@ -22,7 +22,7 @@ interface HomePageProps {
   onDefaultModeChange: (mode: Mode) => Promise<void>;
   onOpen: (id: string) => void;
   onDictionary: () => void;
-  onHistory: () => void;
+  onHistory: (day?: string) => void;
   onSettings: (section: 'recording' | 'output' | 'provider' | 'updates') => void;
   onManageModes: () => void;
   onPersonalization: () => void;
@@ -43,7 +43,7 @@ function HomeShortcut({ shortcut, onSettings }: { shortcut: string; onSettings: 
 function RecentDictations({ records, onOpen, onHistory }: Pick<HomePageProps, 'records' | 'onOpen' | 'onHistory'>) {
   if (records.length < 2) return null;
   return <HomeSectionCard className="recent-section" titleId="recent-title" title="更早的口述"
-    action={<Button variant="ghost" size="1" onClick={onHistory}>全部记录<ArrowRightIcon /></Button>}>
+    action={<Button variant="ghost" size="1" onClick={() => onHistory()}>全部记录<ArrowRightIcon /></Button>}>
     {records.slice(1, 3).map(record => <button className="recent-item" key={record.id} onClick={() => onOpen(record.id)}>
       <ModeIcon mode={record.mode} />
       <span className="recent-copy"><strong>{record.title}</strong></span>
@@ -53,9 +53,9 @@ function RecentDictations({ records, onOpen, onHistory }: Pick<HomePageProps, 'r
 }
 
 function EmptyDictation({ preferences, onSettings, onManageModes }: Pick<HomePageProps, 'preferences' | 'onSettings' | 'onManageModes'>) {
-  const { available, provider, historyLoading, errors, recordsQuery } = useDesktop();
+  const { available, provider, historyLoading, errors, recordsQuery, recordsFiltered } = useDesktop();
   if (historyLoading) return <p className="home-read-state" role="status">正在读取最近的口述…</p>;
-  if (recordsQuery || errors.some(e => e.operation === 'history')) return <p className="home-read-state">暂时无法读取最近的口述。</p>;
+  if (recordsQuery || recordsFiltered || errors.some(e => e.operation === 'history')) return <p className="home-read-state">暂时无法读取最近的口述。</p>;
   const setup = available && !provider.configured;
   return <div className="home-empty">
     <EmptyStateNote />
@@ -106,7 +106,7 @@ export function HomePage({ preferences, records, defaultMode, onDefaultModeChang
     </aside>
     <div className="home-insights">
       <UsageOverview />
-      <UsageActivity />
+      <UsageActivity onHistory={onHistory} />
       <HomeSectionCard className="latest-card" titleId="latest-title" title="最近一次口述"
         action={latest ? <time><ClockIcon aria-hidden="true" />{latest.temporary ? '临时结果' : latest.group} {latest.time}</time> : undefined}>
         {latest ? <>

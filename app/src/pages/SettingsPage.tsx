@@ -2,7 +2,7 @@ import { AppWritingSettings } from '../components/AppWritingSettings';
 import { appWritingIsDefault } from '../appWriting';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button, Select, Switch } from '@radix-ui/themes';
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, FileTextIcon, GearIcon, KeyboardIcon, LockClosedIcon, MixerHorizontalIcon, ReaderIcon, ResetIcon, UpdateIcon } from '@radix-ui/react-icons';
+import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, GearIcon, KeyboardIcon, LockClosedIcon, MixerHorizontalIcon, ReaderIcon, ResetIcon, UpdateIcon } from '@radix-ui/react-icons';
 import type { BuiltinMode, Mode } from '../model';
 import { allBuiltinModes, scenarioOptions, isBuiltinMode } from '../modes';
 import { useModes } from '../hooks/useModes';
@@ -13,6 +13,7 @@ import { focusSection } from '../components/focusInView';
 import { ShortcutEditor } from '../components/ShortcutEditor';
 import { ProviderSettings } from '../components/ProviderSettings';
 import { UpdateSettings } from '../components/UpdateSettings';
+import { locateSetting, SettingsSearch } from './SettingsSearch';
 import { useDesktop } from '../services/DesktopProvider';
 import { errorMessage } from '../services/bridge';
 import './settings.css';
@@ -58,7 +59,11 @@ function SettingsNavigation({ initialSection, providerNotice }: {
       const top = main.getBoundingClientRect().top + parseFloat(getComputedStyle(main).scrollPaddingTop);
       // On tall displays several headings can share the same final scroll position.
       if (main.scrollTop + main.clientHeight >= main.scrollHeight - 1) {
-        const focused = targets.find(({ element }) => element?.contains(document.activeElement) && element.getBoundingClientRect().top >= top - 1);
+        const active = document.activeElement;
+        const bounds = active?.getBoundingClientRect();
+        const focused = active && bounds && bounds.top >= top - 1 && bounds.bottom <= main.getBoundingClientRect().bottom + 1
+          ? targets.find(({ element }) => element?.contains(active))
+          : undefined;
         setCurrent(focused?.id ?? 'updates');
         return;
       }
@@ -90,6 +95,30 @@ function SettingsNavigation({ initialSection, providerNotice }: {
 }
 
 const modeDescriptions = Object.fromEntries(allBuiltinModes.map(mode=>[mode.id,mode.detail])) as Record<BuiltinMode,string>;
+
+function DictationSummary({ mode, preferences }: { mode: string; preferences: Preferences }) {
+  const links = [
+    ['settings-default-mode', '默认场合', mode],
+    ['draft-output-language', '成稿语言', preferences.appWriting.outputLanguage === 'english' ? '英文成稿' : '跟随口述'],
+    ['delivery-mode', '成稿交付', preferences.delivery === 'insert' ? '直接插入' : '先预览'],
+    ['keep-history', '口述记录', preferences.keepHistory ? '保留' : '不保留'],
+  ];
+  return <div className="settings-summary">
+    <h2>口述偏好
+      <svg width="50" height="28" viewBox="0 0 50 28" aria-hidden="true">
+        <path d="M3 13v2m5-5v8m5-12v16m5-19v22m5-16v10m5-7v4m5-9v14m5-12v10m5-8v6m5-4v2"
+          stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+      </svg>
+    </h2>
+    {links.map(([id, name, value]) => <button key={id} type="button" aria-controls={id}
+      aria-label={`定位${name}，当前为${value}`} onClick={() => {
+        const target = document.getElementById(id);
+        if (target) locateSetting(target);
+      }}>
+      {name}<strong title={value}>{value}</strong><ChevronRightIcon aria-hidden="true" />
+    </button>)}
+  </div>;
+}
 
 type FeedbackTarget = keyof Preferences | 'defaultMode' | 'reset';
 type SaveFeedback = { target: FeedbackTarget; state: 'saving' | 'saved' | 'error'; message: string };
@@ -194,21 +223,22 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
   }
 
   return <div className="settings-page" aria-busy={saving}>
-    <PageHeading title="设置" />
+    <div className="settings-heading">
+      <PageHeading title="设置" />
+      <SettingsSearch />
+      {onOnboarding && <Button className="settings-guide" disabled={disabled} onClick={onOnboarding} title="测试快捷键，练习聊天消息与文档成稿">
+        <ReaderIcon aria-hidden="true" />打开使用引导
+      </Button>}
+    </div>
     <p className="settings-preview-note" id="settings-preview-scope">{available
-      ? '偏好保存在本机。录音设备、语言和默认场合的更改将在下次口述时生效。'
+      ? '偏好保存在本机。录音设备、语言和默认场合从下次口述起生效。'
       : '当前为只读预览，请在 SpeakMode 桌面应用中修改设置。'}</p>
     <div className="settings-aside">
       <SettingsNavigation initialSection={initialSection} providerNotice={providerDraft.pending ? '处理中' :
         providerDraft.dirty ? '未保存' : available && !provider.configured ? '待配置' : ''} />
-      {onOnboarding && <div className="settings-guide">
-        <p>测试快捷键，再试试用口述写消息和文档。</p>
-        <Button disabled={disabled} onClick={onOnboarding} title="测试快捷键，练习聊天消息与文档成稿">
-          <ReaderIcon aria-hidden="true" />打开使用引导
-        </Button>
-      </div>}
+      {available && <DictationSummary mode={catalog.label(defaultMode)} preferences={preferences} />}
     </div>
-    <div className="settings-sections sm-dotted">
+    <div className="settings-sections">
       <SettingsSection id="settings-recording" title="录音与输入" icon={<KeyboardIcon />}>
         <div className="setting-row settings-shortcut-row">
           <div className="setting-row-copy"><h3>录音快捷键</h3><p>按一次开始，再按一次结束。</p></div>
