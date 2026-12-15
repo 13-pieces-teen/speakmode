@@ -5,7 +5,7 @@ use super::*;
 impl ActiveSession {
     fn needs_recovery(&self)->bool {
         matches!(self.phase,SessionPhase::Failed|SessionPhase::Incomplete)&&
-            (self.pending.is_some()||self.source.is_some()||!self.captions.is_empty()||self.view().can_retry_asr)
+            (self.pending.is_some()||self.source.is_some()||!self.captions.is_empty()||self.can_retry_asr())
     }
     fn park(&mut self) {
         self.expire_audio_cache();

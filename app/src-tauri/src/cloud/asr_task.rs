@@ -4,7 +4,8 @@
 //! https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-client-events
 //! https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-server-events
 //! https://help.aliyun.com/zh/model-studio/improve-asr-accuracy
-use super::{CloudError,asr::{AsrInput,AsrProgress,CaptionItem,AudioSequence,Timeouts,WireDiagnostics,AsrEventKind,authorized_request,send_message,cancelled}};
+use super::{CloudError,asr::{AsrInput,AsrProgress,CaptionItem,CaptionStats,AudioSequence,Timeouts,WireDiagnostics,AsrEventKind,authorized_request,send_message,cancelled}};
+use super::asr::{CaptionPatch, PatchSink};
 use crate::core::{DictionarySnapshot,ProviderConfig,SourceItem};
 use futures_util::StreamExt;
 use serde_json::{Value,json};
@@ -43,31 +44,65 @@ fn run_task(config:&ProviderConfig,language:&str,dictionary:&DictionarySnapshot,
 
 #[derive(Default)]
 struct TaskSentence {text:String,revision:u64,finalized:bool,start:u64,end:Option<u64>}
+impl TaskSentence {
+    fn caption(&self, attempt: &str, id: u64) -> CaptionItem {
+        CaptionItem {
+            id: format!("{attempt}:sentence-{id}"), text: self.text.clone(),
+            revision: self.revision, is_final: self.finalized, capture_order: id - 1,
+        }
+    }
+}
 #[derive(Default)]
-struct TaskAssembler {sentences:BTreeMap<u64,TaskSentence>}
+struct TaskAssembler {sentences:BTreeMap<u64,TaskSentence>, stats:CaptionStats}
 impl TaskAssembler {
     fn ingest(&mut self,value:&Value)->Result<(bool,bool,u64),CloudError> {
-        let id=value["sentence_id"].as_u64().filter(|id|(1..=500).contains(id)).ok_or_else(invalid_event)?;
+        let id=value["sentence_id"].as_u64().ok_or_else(invalid_event)?;
         let text=value["text"].as_str().ok_or_else(invalid_event)?;
         let finalized=value["sentence_end"].as_bool().ok_or_else(invalid_event)?;
-        let start=value["begin_time"].as_u64().filter(|time|*time<=600_100).ok_or_else(invalid_event)?;
-        let end=match value.get("end_time") {None|Some(Value::Null) if !finalized=>None,Some(value)=>Some(value.as_u64().filter(|time|*time>=start&&*time<=600_100).ok_or_else(invalid_event)?),_=>return Err(invalid_event())};
+        let start=value["begin_time"].as_u64().ok_or_else(invalid_event)?;
+        let end=match value.get("end_time") {None|Some(Value::Null) if !finalized=>None,Some(value)=>Some(value.as_u64().ok_or_else(invalid_event)?),_=>return Err(invalid_event())};
+        self.revise(id, text, finalized, start, end)
+    }
+    // A stash previews the next sentence. Never trust a final flag or end
+    // timestamp on the preview, even if the envelope contains one.
+    fn ingest_stash(&mut self, sentence: &Value, previous: u64) -> Result<Option<(bool, bool, u64)>, CloudError> {
+        let Some(stash) = sentence.get("stash").filter(|v| !v.is_null()) else { return Ok(None); };
+        let text = stash["text"].as_str().ok_or_else(invalid_event)?;
+        if text.is_empty() { return Ok(None); }
+        let id = stash["sentence_id"].as_u64().filter(|id| *id == previous + 1).ok_or_else(invalid_event)?;
+        let start = stash["begin_time"].as_u64().ok_or_else(invalid_event)?;
+        self.revise(id, text, false, start, None).map(Some)
+    }
+    fn revise(&mut self, id: u64, text: &str, finalized: bool, start: u64, end: Option<u64>) -> Result<(bool, bool, u64), CloudError> {
+        if !(1..=500).contains(&id) || start > 600_100 || end.is_some_and(|t| t < start || t > 600_100) {
+            return Err(invalid_event());
+        }
         if text.len()>240_000 {return Err(CloudError::new("asr_limit","asr","识别段落超过容量限制"));}
-        let first=!self.sentences.contains_key(&id);
-        let sentence=self.sentences.entry(id).or_default();
+        // Commit new rows only once the caption budget accepts them. A
+        // rejected preview must not appear as an empty recovery caption.
+        let mut pending = TaskSentence::default();
+        let current = self.sentences.get_mut(&id);
+        let first = current.is_none();
+        let sentence = current.unwrap_or(&mut pending);
         if sentence.finalized {
             if finalized&&(sentence.text!=text||sentence.start!=start||sentence.end!=end){return Err(CloudError::new("conflicting_final","asr","重复最终识别结果不一致，不能自动交付"));}
             return Ok((false,false,id));
         }
-        let changed=sentence.text!=text||finalized;
+        let changed = self.stats.revise(&mut sentence.text, text, "", finalized)?;
         if changed {sentence.revision+=1;}
         // Interim timestamps are provisional. Only sentence_end freezes them.
-        sentence.text=text.to_owned();sentence.finalized=finalized;sentence.start=start;sentence.end=end;
-        if self.sentences.values().map(|row|row.text.chars().count()).sum::<usize>()>80_000 {return Err(CloudError::new("asr_limit","asr","识别字幕超过容量限制"));}
+        sentence.finalized=finalized;sentence.start=start;sentence.end=end;
+        if first { self.sentences.insert(id, pending); }
         Ok((changed,first,id))
     }
-    fn captions(&self,attempt:&str)->Vec<CaptionItem> {
-        self.sentences.iter().map(|(id,row)|CaptionItem{id:format!("{attempt}:sentence-{id}"),text:row.text.clone(),revision:row.revision,is_final:row.finalized,capture_order:id-1}).collect()
+    fn publish_captions(&self, attempt: &str, primary: Option<u64>, preview: Option<u64>, patches: PatchSink<'_>, callback: &dyn Fn(AsrProgress)) {
+        // A sentence and its next preview must become visible atomically.
+        // Send both together as a snapshot when one event changes both.
+        if let (Some(patch), Some(id)) = (patches, primary.xor(preview)) {
+            let row = self.sentences[&id].caption(attempt, id);
+            if patch(CaptionPatch { total: self.sentences.len(), row }) { return; }
+        }
+        callback(AsrProgress::Caption(self.sentences.iter().map(|(id, row)| row.caption(attempt, *id)).collect()));
     }
     fn finish(&self,attempt:&str)->Result<Vec<SourceItem>,CloudError> {
         if self.sentences.values().any(|row|!row.finalized) {return Err(CloudError::new("asr_incomplete","asr","尚未收齐所有最终识别段落，可复制已有字幕"));}
@@ -82,7 +117,7 @@ impl TaskAssembler {
             text:row.text.clone(),is_final:true,start_ms:Some(row.start),end_ms:row.end}).collect())
     }
     fn diagnostic(&self,diagnostics:&mut WireDiagnostics,kind:AsrEventKind,id:Option<u64>) {
-        let finals=self.sentences.values().filter(|row|row.finalized).count();
+        let finals=self.stats.finalized;
         diagnostics.event_summary(kind,self.sentences.len()-finals,finals,id.map(|n|n-1),id.and_then(|n|n.checked_sub(2)));
     }
 }
@@ -90,7 +125,7 @@ impl TaskAssembler {
 // Only asr::run selects production URLs. This private seam permits loopback wire tests.
 pub(super) async fn run_at(config:ProviderConfig,secret:String,language:String,dictionary:DictionarySnapshot,
     attempt:String,mut audio:mpsc::Receiver<AsrInput>,cancel:CancellationToken,callback:Arc<dyn Fn(AsrProgress)+Send+Sync>,
-    url:String,timeouts:Timeouts)->Result<Vec<SourceItem>,CloudError> {
+    url:String,timeouts:Timeouts,patches:PatchSink<'_>)->Result<Vec<SourceItem>,CloudError> {
     let model=super::models::validate_recognition(&config,&language)?;
     if model.id!="qwen-audio-3.1-asr-flash-streaming" {return Err(CloudError::new("asr_adapter_mismatch","configuration","语音模型与接口版本不匹配"));}
     let task_id=Uuid::new_v4().to_string();let start=run_task(&config,&language,&dictionary,&task_id)?;
@@ -131,23 +166,25 @@ pub(super) async fn run_at(config:ProviderConfig,secret:String,language:String,d
                                 if !configured {assembler.diagnostic(&mut diagnostics,AsrEventKind::Unknown,None);return Err(invalid_event());}
                                 let sentence=&value["payload"]["output"]["sentence"];
                                 if sentence["heartbeat"].as_bool()==Some(true){assembler.diagnostic(&mut diagnostics,AsrEventKind::Unknown,None);continue;}
-                                let (mut changed,first,id)=assembler.ingest(sentence)?;
+                                let (changed,first,id)=assembler.ingest(sentence)?;
                                 if first {callback(AsrProgress::SpeechStart);}
                                 let kind=if sentence["sentence_end"]==true {AsrEventKind::Final}else{AsrEventKind::Partial};
                                 assembler.diagnostic(&mut diagnostics,kind,Some(id));
-                                // Audio 3.1 can include a nonempty next-sentence stash. It is only
-                                // a partial, and cannot become source without its own final event.
-                                if let Some(stash)=sentence.get("stash").filter(|v|!v.is_null()) {
-                                    if !stash.is_object(){return Err(invalid_event());}
-                                    let stash_text=stash["text"].as_str().ok_or_else(invalid_event)?;
-                                    if !stash_text.is_empty(){
-                                        let stash_id=stash["sentence_id"].as_u64().filter(|next|*next==id+1).ok_or_else(invalid_event)?;
-                                        let (stash_changed,stash_first,_)=assembler.ingest(&json!({"sentence_id":stash_id,"text":stash_text,"begin_time":stash["begin_time"],"end_time":null,"sentence_end":false}))?;
-                                        changed|=stash_changed;if stash_first{callback(AsrProgress::SpeechStart);}
-                                        assembler.diagnostic(&mut diagnostics,AsrEventKind::Partial,Some(stash_id));
-                                    }
+                                let preview = assembler.ingest_stash(sentence, id);
+                                let mut changed_preview = None;
+                                if let Ok(Some((stash_changed, stash_first, stash_id))) = preview {
+                                    changed_preview = stash_changed.then_some(stash_id);
+                                    if stash_first { callback(AsrProgress::SpeechStart); }
+                                    assembler.diagnostic(&mut diagnostics, AsrEventKind::Partial, Some(stash_id));
                                 }
-                                if changed {callback(AsrProgress::Caption(assembler.captions(&attempt)));}
+                                // The primary sentence was already validated. Keep it available for
+                                // recovery even if the next preview is invalid, but never return a source.
+                                if cancel.is_cancelled() { return Err(cancelled()); }
+                                if changed || changed_preview.is_some() {
+                                    assembler.publish_captions(&attempt, changed.then_some(id), changed_preview, patches, callback.as_ref());
+                                }
+                                if cancel.is_cancelled() { return Err(cancelled()); }
+                                if let Err(error) = preview { return Err(error); }
                             },
                             Some("task-finished")=>{
                                 assembler.diagnostic(&mut diagnostics,AsrEventKind::SessionFinished,None);

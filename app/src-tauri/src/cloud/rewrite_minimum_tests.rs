@@ -111,6 +111,9 @@ impl Server {
         Self { endpoint, requests, arrived, task }
     }
     pub(crate) fn count(&self) -> usize { self.requests.lock().unwrap().len() }
+    pub(crate) fn request_body(&self, index: usize) -> Value {
+        self.requests.lock().unwrap()[index].clone()
+    }
     async fn wait_for(&self, count: usize) {
         tokio::time::timeout(Duration::from_secs(3), async {
             while self.count() < count { self.arrived.notified().await; }

@@ -3,7 +3,68 @@
 //! Cached PCM already includes the session's audio conditioning. Never process it again.
 use super::*;
 
-pub(super) async fn replay(cache:Vec<i16>,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,
+/// Verified WebSocket writes on the current attempt. No server completion,
+/// transcript quality or time remaining is inferred from these counters.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all="camelCase")]
+pub struct ReplayProgress {
+    pub sent_ms:u64,
+    pub total_ms:u64,
+}
+
+impl ActiveSession {
+    pub(super) fn replay_progress(&self)->Option<ReplayProgress> {
+        if self.phase!=SessionPhase::FinalizingAsr || self.reason!=CreationReason::Retry
+            || self.cancel.is_cancelled() || self.config.provider!="aliyun" {
+            return None;
+        }
+        let total=self.cache.as_ref()?.len() as u64;
+        if !self.cache_complete || total==0 {return None;}
+        // Round the total up so a short final frame cannot look complete
+        // before the adapter has written all of its unpadded samples.
+        let total_ms=total.div_ceil(16);
+        let sent_ms=if self.retry_sent_samples==total {total_ms}else{self.retry_sent_samples/16};
+        Some(ReplayProgress{sent_ms,total_ms})
+    }
+}
+
+impl AppHub {
+    pub(super) fn accept_replay_write(&self,id:&str,generation:u64,attempt:&str,samples:u64,total:u64) {
+        // Replay frames are 100 ms, except for a possible short tail. Skip
+        // intermediate telemetry before acquiring the session lock.
+        if samples==0 || samples>total || (samples!=total && samples%16_000!=0) {return;}
+        {
+            let mut inner=self.inner.lock().unwrap();
+            let Some(s)=inner.active.as_mut().filter(|s|s.id==id && s.generation==generation
+                && s.asr_attempt_id.as_deref()==Some(attempt) && s.provider_ready
+                && s.retry_sent_samples<samples && s.replay_progress().is_some()
+                && s.cache.as_ref().is_some_and(|pcm|pcm.len() as u64==total)) else{return;};
+            s.retry_sent_samples=samples;
+        }
+        self.publish_session();
+    }
+
+    pub(super) fn fail_replay(&self,id:&str,generation:u64,attempt:&str,error:ApiError,prior:Vec<CaptionItem>) {
+        self.finish_failed(id,generation,true,|s|{
+            // Never mix two attempts. If the new service returned no usable
+            // words, offer the earlier text for manual copying only.
+            if s.phase!=SessionPhase::FinalizingAsr || s.reason!=CreationReason::Retry
+                || s.asr_attempt_id.as_deref()!=Some(attempt) || s.cancel.is_cancelled() {return None;}
+            let mut error=error;
+            if s.source.is_none() && !s.captions.iter().any(|c|!c.text.trim().is_empty())
+                && prior.iter().any(|c|!c.text.trim().is_empty()) {
+                s.captions=prior;
+                s.caption_dirty_from=0;
+                s.caption_render_token=None;
+                if !error.message.ends_with(['。','？','！']) {error.message.push('。');}
+                error.message.push_str("本次未收到新文字，可复制上次的部分字幕。");
+            }
+            Some(error)
+        });
+    }
+}
+
+pub(super) async fn replay(cache:Arc<Vec<i16>>,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,
     configured:Arc<AtomicBool>,notify:Arc<Notify>,diagnostics:&DiagnosticsRecorder,trace:Option<&TraceHandle>) {
     loop {
         let ready=notify.notified();
@@ -32,7 +93,7 @@ mod tests {
     fn spawn(cache:Vec<i16>,capacity:usize)->(mpsc::Receiver<AsrInput>,CancellationToken,Arc<AtomicBool>,Arc<Notify>,tokio::task::JoinHandle<()>) {
         let(tx,rx)=mpsc::channel(capacity);let cancel=CancellationToken::new();let ready=Arc::new(AtomicBool::new(false));let notify=Arc::new(Notify::new());
         let(token,flag,signal)=(cancel.clone(),ready.clone(),notify.clone());
-        let task=tokio::spawn(async move{replay(cache,tx,token,flag,signal,&DiagnosticsRecorder::default(),None).await});
+        let task=tokio::spawn(async move{replay(Arc::new(cache),tx,token,flag,signal,&DiagnosticsRecorder::default(),None).await});
         (rx,cancel,ready,notify,task)
     }
     #[tokio::test]

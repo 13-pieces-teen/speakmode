@@ -3,20 +3,20 @@ use super::super::capture_bridge::{CaptureSource,FrameLimit};
 use crossbeam_channel::{bounded,Receiver};
 use std::sync::atomic::AtomicUsize;
 
-struct FixtureCapture {frames:Receiver<AudioFrame>,events:Receiver<AudioEvent>,summary:Option<CaptureSummary>,stopped:Arc<AtomicUsize>,cancelled:Arc<AtomicUsize>,duration:u64}
+struct FixtureCapture {disconnect_on_drain:Option<mpsc::Receiver<AsrInput>>,frames:Receiver<AudioFrame>,events:Receiver<AudioEvent>,summary:Option<CaptureSummary>,stopped:Arc<AtomicUsize>,cancelled:Arc<AtomicUsize>,duration:u64}
 impl CaptureSource for FixtureCapture {
     fn frames(&self)->&Receiver<AudioFrame>{&self.frames}
     fn events(&self)->&Receiver<AudioEvent>{&self.events}
     fn duration_ms(&self)->u64{self.duration}
     fn request_stop(&self){self.stopped.fetch_add(1,Ordering::SeqCst);}
     fn cancel(&self){self.cancelled.fetch_add(1,Ordering::SeqCst);}
-    fn wait_drained(&mut self,_:Duration)->platform::Result<CaptureSummary>{let mut summary=self.summary.take().expect("one final summary");if self.cancelled.load(Ordering::SeqCst)>0{summary.complete=false;summary.cancelled=true;}Ok(summary)}
+    fn wait_drained(&mut self,_:Duration)->platform::Result<CaptureSummary>{drop(self.disconnect_on_drain.take());let mut summary=self.summary.take().expect("one final summary");if self.cancelled.load(Ordering::SeqCst)>0{summary.complete=false;summary.cancelled=true;}Ok(summary)}
 }
 fn fixture(complete:bool)->FixtureCapture{
     let (tx,frames)=bounded(2);for sequence in 0..2{tx.send(AudioFrame{sequence,pcm16:vec![123;1600],padding_samples:0}).unwrap();}drop(tx);
     let (tx,events)=bounded(32);for _ in 0..32{tx.try_send(AudioEvent::Level(0.1)).unwrap();}
     assert!(tx.try_send(AudioEvent::Error("lost terminal event".into())).is_err());drop(tx);
-    FixtureCapture{frames,events,stopped:Arc::new(AtomicUsize::new(0)),cancelled:Arc::new(AtomicUsize::new(0)),duration:200,
+    FixtureCapture{disconnect_on_drain:None,frames,events,stopped:Arc::new(AtomicUsize::new(0)),cancelled:Arc::new(AtomicUsize::new(0)),duration:200,
         summary:Some(CaptureSummary{complete,cancelled:false,captured_samples:3200,input_sample_rate:16000,emitted_frames:2,first_samples_received:true,error:(!complete).then(||platform::audio::PCM_STALL_ERROR.into()),conditioning:None})}
 }
 
@@ -26,7 +26,7 @@ async fn product_cutoff_drains_finish_and_preserves_batch_audio_then_previews_re
     {let mut i=h.inner.lock().unwrap();let s=i.active.as_mut().unwrap();s.recording_limit_ms=100;s.config.provider="google".into();}
     let capture=fixture(true);let stopped=capture.stopped.clone();let cancelled=capture.cancelled.clone();
     let (tx,mut rx)=mpsc::channel(4);let (cancel,stop)={let i=h.inner.lock().unwrap();let s=i.active.as_ref().unwrap();(s.cancel.clone(),s.stop.clone())};
-    let (summary,pcm)=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap();
+    let CaptureOutcome{summary,cache:pcm,send_failure:None}=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap() else{panic!("unexpected send failure")};
     assert!(summary.complete);assert_eq!(pcm,vec![123;1600]);assert!(stopped.load(Ordering::SeqCst)>0);assert_eq!(cancelled.load(Ordering::SeqCst),0);
     assert!(matches!(rx.try_recv(),Ok(AsrInput::Frame{sequence:0,..})));assert!(matches!(rx.try_recv(),Ok(AsrInput::Finish{next_sequence:1})));assert!(rx.try_recv().is_err());
     h.accept_capture_cache("s",7,&summary,pcm,Instant::now());assert_eq!(h.inner.lock().unwrap().active.as_ref().unwrap().cache.as_ref().unwrap().len(),1600);
@@ -50,7 +50,7 @@ async fn manual_stop_at_limit_and_late_drain_tail_still_finish_only_as_preview()
             (s.cancel.clone(),s.stop.clone(),s.ended_at.clone(),permit)};
         let mut capture=fixture(true);capture.duration=heartbeat_ms;
         let (tx,mut rx)=mpsc::channel(4);
-        let (summary,pcm)=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap();
+        let CaptureOutcome{summary,cache:pcm,send_failure:None}=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap() else{panic!("unexpected send failure")};
         assert!(summary.complete);assert_eq!(pcm,vec![123;1600]);
         assert!(matches!(rx.try_recv(),Ok(AsrInput::Frame{sequence:0,..})));
         assert!(matches!(rx.try_recv(),Ok(AsrInput::Finish{next_sequence:1})));
@@ -76,7 +76,7 @@ fn final_capture_below_limit_keeps_direct_intent_and_full_tail(){
     let (tx,frames)=bounded(1);let mut pcm=vec![123;1600];pcm[1599]=0;
     tx.send(AudioFrame{sequence:0,pcm16:pcm,padding_samples:1}).unwrap();drop(tx);capture.frames=frames;
     capture.summary=Some(CaptureSummary{complete:true,cancelled:false,captured_samples:1599,input_sample_rate:16000,emitted_frames:1,first_samples_received:true,error:None,conditioning:None});
-    let (tx,mut rx)=mpsc::channel(4);let(summary,cache)=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap();
+    let (tx,mut rx)=mpsc::channel(4);let CaptureOutcome{summary,cache,send_failure:None}=pump_capture(&h,"s",7,tx,cancel,stop,capture).unwrap() else{panic!("unexpected send failure")};
     assert!(summary.complete);assert_eq!(cache.len(),1599);
     assert!(matches!(rx.try_recv(),Ok(AsrInput::Frame{sequence:0,padding_samples:1,..})));
     assert!(matches!(rx.try_recv(),Ok(AsrInput::Finish{next_sequence:1})));
@@ -106,9 +106,63 @@ async fn cutoff_and_manual_preview_can_recover_without_input_permission(){
 fn disconnected_frames_collect_error_summary_even_when_terminal_event_was_lost(){
     let h=hub();install(&h,"s",SessionPhase::Recording,false);let capture=fixture(false);
     let (tx,mut rx)=mpsc::channel(4);
-    let (summary,cache)=pump_capture(&h,"s",7,tx,CancellationToken::new(),Arc::new(AtomicBool::new(false)),capture).unwrap();
+    let CaptureOutcome{summary,cache,send_failure:None}=pump_capture(&h,"s",7,tx,CancellationToken::new(),Arc::new(AtomicBool::new(false)),capture).unwrap() else{panic!("unexpected send failure")};
     assert_eq!(capture_failure(&summary).unwrap().code,"audio_capture_stalled");assert_eq!(cache.len(),3200);
     while let Ok(input)=rx.try_recv(){assert!(matches!(input,AsrInput::Frame{..}));}
+}
+
+#[test]
+fn transport_loss_during_drain_keeps_exact_audio_but_never_authorizes_a_source(){
+    // One pending frame plus an unread padded tail, or the entire recording
+    // sent with only the Finish marker still outstanding.
+    for capacity in [1,3] {
+        let h=hub();install(&h,"s",SessionPhase::FinalizingAsr,false);
+        let trace=install_trace(&h);
+        let (tx,rx)=mpsc::channel(capacity);
+        let (input,frames)=bounded(3);
+        let mut capture=fixture(true);
+        capture.disconnect_on_drain=Some(rx);
+        capture.frames=frames;
+        for sequence in 0..3 {
+            let mut pcm16=vec![sequence as i16+1;1600];
+            let padding_samples=if sequence==2{pcm16[3..].fill(0);1597}else{0};
+            input.send(AudioFrame{sequence,pcm16,padding_samples}).unwrap();
+        }
+        drop(input);
+        let summary=capture.summary.as_mut().unwrap();
+        summary.captured_samples=3203;summary.emitted_frames=3;
+        let result=pump_capture(&h,"s",7,tx,CancellationToken::new(),Arc::new(AtomicBool::new(true)),capture).unwrap();
+        assert_eq!(result.cache,[vec![1;1600],vec![2;1600],vec![3;3]].concat());
+        assert!(result.summary.complete);
+        let error=result.send_failure.unwrap();
+        assert_eq!(error.code,"asr_closed");
+        h.accept_capture_cache("s",7,&result.summary,result.cache,Instant::now());
+        h.fail("s",7,error,true);
+        let live=view(&h);
+        assert!(live.can_retry_asr&&!live.can_use_source&&live.source_revision_id.is_none());
+        let diag=h.diagnostics.snapshot().unwrap();
+        let entry=&diag.traces[0].bridge;
+        assert_eq!(entry.observed.real_samples,3203);
+        assert_eq!(entry.enqueued.frames,capacity as u64);
+        assert!(entry.finish_enqueued_ms.is_none());
+        drop(trace);
+    }
+}
+
+#[test]
+fn disconnected_asr_still_checks_native_frame_count_and_drops_incomplete_audio(){
+    let h=hub();install(&h,"s",SessionPhase::FinalizingAsr,false);
+    let (tx,rx)=mpsc::channel(1);drop(rx);
+    let mut capture=fixture(true);
+    capture.summary.as_mut().unwrap().emitted_frames=3;
+    let result=pump_capture(&h,"s",7,tx,CancellationToken::new(),Arc::new(AtomicBool::new(true)),capture);
+    assert_eq!(result.err().unwrap().code,"audio_incomplete");
+    let (tx,rx)=mpsc::channel(1);drop(rx);
+    let result=pump_capture(&h,"s",7,tx,CancellationToken::new(),Arc::new(AtomicBool::new(true)),fixture(false)).unwrap();
+    h.accept_capture_cache("s",7,&result.summary,result.cache,Instant::now());
+    h.fail("s",7,capture_failure(&result.summary).unwrap(),true);
+    assert!(!view(&h).can_retry_asr);
+    assert!(h.inner.lock().unwrap().active.as_ref().unwrap().cache.is_none());
 }
 
 #[tokio::test]
@@ -119,7 +173,7 @@ async fn pending_frame_backpressure_preserves_each_frame_and_exact_finish(){
     tokio::time::sleep(Duration::from_millis(20)).await;
     for expected in 0..2{assert!(matches!(rx.recv().await,Some(AsrInput::Frame{sequence,..}) if sequence==expected));}
     assert!(matches!(rx.recv().await,Some(AsrInput::Finish{next_sequence:2})));
-    let (summary,cache)=task.await.unwrap().unwrap();assert!(summary.complete);assert_eq!(cache.len(),3200);
+    let CaptureOutcome{summary,cache,send_failure:None}=task.await.unwrap().unwrap() else{panic!("unexpected send failure")};assert!(summary.complete);assert_eq!(cache.len(),3200);
 }
 
 #[tokio::test]
@@ -128,7 +182,7 @@ async fn cancellation_while_backpressured_never_sends_finish(){
     let (tx,mut rx)=mpsc::channel(1);let cancel=CancellationToken::new();let stopping=cancel.clone();let worker=h.clone();
     let task=tokio::task::spawn_blocking(move||pump_capture(&worker,"s",7,tx,stopping,Arc::new(AtomicBool::new(false)),capture));
     tokio::time::sleep(Duration::from_millis(20)).await;cancel.cancel();
-    let (summary,_)=tokio::time::timeout(Duration::from_secs(2),task).await.unwrap().unwrap().unwrap();assert!(summary.cancelled&&!summary.complete);
+    let CaptureOutcome{summary,..}=tokio::time::timeout(Duration::from_secs(2),task).await.unwrap().unwrap().unwrap();assert!(summary.cancelled&&!summary.complete);
     while let Ok(input)=rx.try_recv(){assert!(matches!(input,AsrInput::Frame{..}));}
 }
 

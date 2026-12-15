@@ -13,6 +13,7 @@ pub struct FrameResampler {
     resampler: Option<FftFixedIn<f32>>,
     chunk_in: usize,
     in_buf: Vec<f32>,
+    out_buf: Vec<f32>,
     frame_samples: usize,
     pending: Vec<f32>,
     in_hz: usize,
@@ -39,10 +40,12 @@ impl FrameResampler {
         });
 
         let delay_remaining = resampler.as_ref().map_or(0, |r| r.output_delay());
+        let output_capacity = resampler.as_ref().map_or(0, |r| r.output_frames_max());
         Self {
             resampler,
             chunk_in,
-            in_buf: Vec::with_capacity(chunk_in),
+            in_buf: Vec::with_capacity(if in_hz == out_hz { 0 } else { chunk_in }),
+            out_buf: vec![0.0; output_capacity],
             frame_samples,
             pending: Vec::with_capacity(frame_samples),
             in_hz,
@@ -61,7 +64,7 @@ impl FrameResampler {
         self.in_count += src.len();
         if self.resampler.is_none() {
             self.real_output_samples += src.len();
-            self.emit_frames(src, &mut emit);
+            Self::emit_frames(&mut self.pending, self.frame_samples, src, &mut emit);
             return;
         }
 
@@ -72,21 +75,8 @@ impl FrameResampler {
             src = &src[take..];
 
             if self.in_buf.len() == self.chunk_in {
-                // let start = std::time::Instant::now();
-                match self
-                    .resampler
-                    .as_mut()
-                    .unwrap()
-                    .process(&[&self.in_buf[..]], None)
-                {
-                  Ok(out) => {
-                    // let duration = start.elapsed();
-                    // log::debug!("Resampler took: {:?}", duration);
-                    self.accept_resampled(&out[0], &mut emit);
-                  },
-                  Err(error) => self.fault = Some(error.to_string()),
-                }
-                self.in_buf.clear();
+                self.process_chunk(&mut emit);
+                if self.fault.is_some() { return; }
             }
         }
     }
@@ -95,23 +85,9 @@ impl FrameResampler {
         if self.finished { return; }
         self.finished = true;
         if self.resampler.is_some() {
-            // Process any remaining input samples (padded internally).
+            // Use the same buffers for the partial chunk and the zero-input drain.
             if !self.in_buf.is_empty() {
-                let result = self
-                    .resampler
-                    .as_mut()
-                    .unwrap()
-                    .process_partial(Some(&[&self.in_buf[..]]), None);
-                match result {
-                  Ok(out) => {
-                    self.accept_resampled(&out[0], &mut emit);
-                  },
-                  Err(error) => self.fault = Some(error.to_string()),
-                }
-                // Drop the consumed input: a full in_buf would satisfy the
-                // next push()'s chunk check immediately, re-processing this
-                // padded tail into the following recording.
-                self.in_buf.clear();
+                self.process_chunk(&mut emit);
             }
 
             // Drain the delay line after removing its leading latency. Merely
@@ -128,17 +104,8 @@ impl FrameResampler {
                 let mut rounds = 0;
                 while self.real_output_samples < expected && rounds < max_rounds {
                     rounds += 1;
-                    let result = self
-                        .resampler
-                        .as_mut()
-                        .unwrap()
-                        .process_partial::<&[f32]>(None, None);
-                    match result {
-                        Ok(out) => {
-                            self.accept_resampled(&out[0], &mut emit);
-                        }
-                        Err(error) => { self.fault = Some(error.to_string()); break; },
-                    }
+                    self.process_chunk(&mut emit);
+                    if self.fault.is_some() { break; }
                 }
                 if self.fault.is_none() && self.real_output_samples != self.source_output_samples() {
                     self.fault = Some("resampler tail did not reach source duration".into());
@@ -179,25 +146,41 @@ impl FrameResampler {
         self.in_count * self.out_hz / self.in_hz
     }
 
-    fn accept_resampled(&mut self, data: &[f32], emit: &mut impl FnMut(&[f32])) {
-        let skip = self.delay_remaining.min(data.len());
+    fn process_chunk(&mut self, emit: &mut impl FnMut(&[f32])) {
+        self.in_buf.resize(self.chunk_in, 0.0);
+        let result = self.resampler.as_mut().unwrap().process_into_buffer(
+            &[self.in_buf.as_slice()], &mut [self.out_buf.as_mut_slice()], None,
+        );
+        self.in_buf.clear();
+        // Some sample-rate ratios produce no output for several calls. Never
+        // consume the stale part of the previous FFT block in the shared buffer.
+        let written = match result {
+            Ok((_, count)) => count,
+            Err(error) => { self.fault = Some(error.to_string()); return; }
+        };
+        let skip = self.delay_remaining.min(written);
         self.delay_remaining -= skip;
-        let data = &data[skip..];
+        let data = &self.out_buf[skip..written];
         let take = self.source_output_samples().saturating_sub(self.real_output_samples).min(data.len());
         self.real_output_samples += take;
-        self.emit_frames(&data[..take], emit);
+        Self::emit_frames(&mut self.pending, self.frame_samples, &data[..take], emit);
     }
 
-    fn emit_frames(&mut self, mut data: &[f32], emit: &mut impl FnMut(&[f32])) {
+    fn emit_frames(pending: &mut Vec<f32>, frame_samples: usize, mut data: &[f32], emit: &mut impl FnMut(&[f32])) {
         while !data.is_empty() {
-            let space = self.frame_samples - self.pending.len();
+            if pending.is_empty() && data.len() >= frame_samples {
+                emit(&data[..frame_samples]);
+                data = &data[frame_samples..];
+                continue;
+            }
+            let space = frame_samples - pending.len();
             let take = space.min(data.len());
-            self.pending.extend_from_slice(&data[..take]);
+            pending.extend_from_slice(&data[..take]);
             data = &data[take..];
 
-            if self.pending.len() == self.frame_samples {
-                emit(&self.pending);
-                self.pending.clear();
+            if pending.len() == frame_samples {
+                emit(pending);
+                pending.clear();
             }
         }
     }
@@ -221,6 +204,43 @@ mod tests {
         let mut out = Vec::new();
         resampler.push(input, |frame| out.extend_from_slice(frame));
         out
+    }
+
+    #[test]
+    fn reused_buffers_match_allocating_fft_across_callbacks_and_tail_drain() {
+        for hz in [8_000, 16_000, 44_100, 48_000] {
+            let input = sine_wave(hz, 437.0, 0.347);
+            let real = input.len() * 16_000 / hz;
+            let mut expected = if hz == 16_000 {
+                input.clone()
+            } else {
+                let mut fft = FftFixedIn::<f32>::new(hz, 16_000, RESAMPLER_CHUNK_SIZE, 1, 1).unwrap();
+                let skip = fft.output_delay();
+                let mut samples = Vec::new();
+                for chunk in input.chunks(RESAMPLER_CHUNK_SIZE) {
+                    samples.extend_from_slice(&fft.process_partial(Some(&[chunk]), None).unwrap()[0]);
+                }
+                while samples.len() < skip + real {
+                    samples.extend_from_slice(&fft.process_partial::<&[f32]>(None, None).unwrap()[0]);
+                }
+                samples[skip..skip + real].to_vec()
+            };
+            expected.resize(real.div_ceil(480) * 480, 0.0);
+
+            let mut r = FrameResampler::new(hz, 16_000, Duration::from_millis(30));
+            let buffers = (r.in_buf.as_ptr(), r.out_buf.as_ptr(), r.pending.as_ptr());
+            for stride in [137, 2400] {
+                let mut actual = Vec::new();
+                for chunk in input.chunks(stride) {
+                    r.push(chunk, |frame| actual.extend_from_slice(frame));
+                }
+                r.finish(|frame| actual.extend_from_slice(frame));
+                assert!(r.error().is_none(), "hz={hz}, stride={stride}");
+                assert_eq!(actual, expected, "hz={hz}, stride={stride}");
+                assert_eq!((r.in_buf.as_ptr(), r.out_buf.as_ptr(), r.pending.as_ptr()), buffers);
+                r.reset();
+            }
+        }
     }
 
     #[test]

@@ -194,7 +194,22 @@ pub struct SourceRevision {
     pub created_at: String,
 }
 impl SourceRevision {
-    pub fn text(&self) -> String { self.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>().join("\n") }
+    /// Count the same Unicode scalars as text(), including inter-item newlines,
+    /// without allocating a transcript for length budgets or diagnostics.
+    pub(crate) fn text_char_count(&self) -> usize {
+        self.items.iter().map(|item| item.text.chars().count()).sum::<usize>()
+            + self.items.len().saturating_sub(1)
+    }
+    pub fn text(&self) -> String {
+        let bytes = self.items.iter().map(|item| item.text.len()).sum::<usize>()
+            + self.items.len().saturating_sub(1);
+        let mut text = String::with_capacity(bytes);
+        for (index, item) in self.items.iter().enumerate() {
+            if index != 0 { text.push('\n'); }
+            text.push_str(&item.text);
+        }
+        text
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

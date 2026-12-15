@@ -197,6 +197,35 @@ fn optional_context_failure_keeps_valid_delivery_target(){
     let i=h.inner.lock().unwrap();let s=i.active.as_ref().unwrap();assert!(s.target.is_some());assert!(s.input_context.is_none());assert!(!s.target_capture_pending);
     assert_eq!(s.input_context_status,InputContextStatus::Unavailable);
 }
+#[tokio::test(start_paused=true)]
+async fn stop_context_wait_wakes_on_completion_and_cancellation_without_polling() {
+    for cancelled in [false,true] {
+        let h=setup("auto","msedge.exe","");
+        let cancel={
+            let mut inner=h.inner.lock().unwrap();
+            let s=inner.active.as_mut().unwrap();
+            s.target_capture_pending=true;
+            s.target=None;
+            s.target_application=None;
+            s.cancel.clone()
+        };
+        let start=tokio::time::Instant::now();
+        let worker=h.clone();
+        let waiting=tokio::spawn(async move {
+            worker.wait_for_stop_context("s",7,start+Duration::from_millis(600)).await;
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        if cancelled {
+            cancel.cancel();
+        } else {
+            h.resolve_stop_target_with_application("s",7,||Ok(Some(delivery_target_fixture())),|_|Some("wechat.exe".into()));
+        }
+        waiting.await.unwrap();
+        assert_eq!(tokio::time::Instant::now(),start);
+    }
+}
+
 #[tokio::test]
 async fn late_capture_cannot_change_already_frozen_cloud_context(){
     let h=setup("auto","msedge.exe","");let worker=h.clone();

@@ -40,7 +40,11 @@ pub(crate) struct RewriteExecution {
     reviewable_observer: Option<Arc<dyn Fn(ManualCandidate) + Send + Sync>>,
 }
 #[derive(Default)]
-struct CompletedRequests {generation:Option<Duration>,review:Option<Duration>}
+struct CompletedRequests {
+    generation: Option<Duration>,
+    review: Option<Duration>,
+    review_interrupted: bool,
+}
 impl RewriteExecution {
     pub fn until(deadline: Instant) -> Self { Self { deadline,attempt_budget:deadline.saturating_duration_since(Instant::now()),completed:Arc::new(Mutex::new(CompletedRequests::default())),observer: None, dispatch_observer: None,reviewable_observer:None } }
     pub fn for_duration(wait: Duration) -> Self { Self::until(Instant::now() + wait) }
@@ -48,6 +52,12 @@ impl RewriteExecution {
     /// clock. No intermediate draft is stored in the execution context.
     pub(crate) fn recovery(&self, deadline: Instant) -> Self {
         Self { deadline,attempt_budget:deadline.saturating_duration_since(Instant::now()),completed:Arc::new(Mutex::new(CompletedRequests::default())), ..self.clone() }
+    }
+    /// Only a transport interruption while waiting for a review can resume it.
+    /// An unusable verdict, a local rejection or a late parser is not evidence
+    /// of an interrupted request. This record is scoped to one attempt.
+    pub(super) fn review_interrupted(&self) -> bool {
+        self.completed.lock().unwrap_or_else(|poison| poison.into_inner()).review_interrupted
     }
     pub fn observed(deadline: Instant, observer: impl Fn(RequestEvent) + Send + Sync + 'static) -> Self {
         Self { observer: Some(Arc::new(observer)), ..Self::until(deadline) }
@@ -128,12 +138,16 @@ impl Drop for RequestGuard {
                 else if Instant::now() >= self.execution.deadline { RequestOutcome::TimedOut }
                 else { RequestOutcome::Interrupted });
         }
-        if self.event.outcome==Some(RequestOutcome::ResponseReceived){
+        {
             let mut completed=self.execution.completed.lock().unwrap_or_else(|poison|poison.into_inner());
-            match self.event.stage{
-                RequestStage::Generation=>completed.generation=Some(self.started.elapsed()),
-                RequestStage::Review=>completed.review=Some(self.started.elapsed()),
-                _=>{},
+            completed.review_interrupted = matches!(self.event.stage, RequestStage::Review | RequestStage::FinalReview)
+                && matches!(self.event.outcome, Some(RequestOutcome::Failed | RequestOutcome::TimedOut));
+            if self.event.outcome==Some(RequestOutcome::ResponseReceived) {
+                match self.event.stage {
+                    RequestStage::Generation=>completed.generation=Some(self.started.elapsed()),
+                    RequestStage::Review=>completed.review=Some(self.started.elapsed()),
+                    _=>{},
+                }
             }
         }
         if let Some(observer) = &self.execution.observer { observer(self.event.clone()); }

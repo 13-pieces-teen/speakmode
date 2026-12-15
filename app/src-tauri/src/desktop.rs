@@ -27,6 +27,7 @@ struct DesktopState {
     ui_thread: std::thread::ThreadId,
     recorder: Mutex<RecorderState>,
     mode_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    mode_events: Mutex<ModeEvents>,
 }
 #[derive(Default)]
 struct RecorderState {
@@ -49,10 +50,14 @@ fn mode_return_focus(entry: ModeEntry, observed: Option<ForegroundIdentity>, rec
 #[serde(rename_all = "camelCase")]
 struct RecorderModeRequest { session_id: String, generation: u64 }
 
+fn mode_selectable(session: &Value) -> bool {
+    session["cancelPending"] != true && matches!(session["state"].as_str(), Some("starting" | "recording"))
+}
+
 fn mode_menu_request(snapshot: &Value, exit: u8) -> Result<RecorderModeRequest> {
     if exit != 0 { return Err(native_error("app_exiting", "正在退出，无法调整本次 Mode")); }
     let session = &snapshot["session"];
-    if !matches!(session["state"].as_str(), Some("starting" | "recording")) {
+    if !mode_selectable(session) {
         return Err(native_error("mode_frozen", "仅在录音期间调整本次 Mode"));
     }
     let id = session["sessionId"].as_str().or(session["id"].as_str())
@@ -184,6 +189,29 @@ async fn app_command(window: WebviewWindow, state: State<'_, Arc<DesktopState>>,
     result
 }
 
+// Both webviews see the same ordered event. A caption revision cannot change
+// tray availability, but a different session or generation must close stale menus.
+#[derive(Default)]
+struct ModeEvents {
+    last_sequence: Option<u64>,
+    last_session: Option<(Option<String>, Option<u64>, bool)>,
+}
+impl ModeEvents {
+    fn needs_refresh(&mut self, event: &AppEvent) -> bool {
+        if self.last_sequence == Some(event.sequence) { return false; }
+        self.last_sequence = Some(event.sequence);
+        if event.kind != "session" {
+            self.last_session = None;
+            return true;
+        }
+        let selectable = mode_selectable(&event.payload);
+        let current = (event.session_id.clone(), event.generation, selectable);
+        if self.last_session.as_ref() == Some(&current) { return false; }
+        self.last_session = Some(current);
+        true
+    }
+}
+
 #[tauri::command]
 fn subscribe_state(window: WebviewWindow, state: State<'_, Arc<DesktopState>>, channel: Channel<AppEvent>) -> Result<Value> {
     let handle = window.app_handle().clone();
@@ -193,7 +221,10 @@ fn subscribe_state(window: WebviewWindow, state: State<'_, Arc<DesktopState>>, c
         // subscribe/unsubscribe on send failure; reload replaces this sink.
         // Queue the tray refresh; never query the hub or wait for UI under that lock.
         if matches!(event.kind.as_str(), "session" | "changed" | "interrupted") {
-            if let Some(state) = weak.upgrade() { refresh_mode_entry(&handle, &state); }
+            if let Some(state) = weak.upgrade() {
+                let refresh = state.mode_events.lock().map(|mut events| events.needs_refresh(&event)).unwrap_or(true);
+                if refresh { refresh_mode_entry(&handle, &state); }
+            }
         }
         let _ = channel.send(event);
     }));
@@ -216,7 +247,7 @@ fn reveal_desktop_error(app: &AppHandle, state: &Arc<DesktopState>, error: ApiEr
     let handle = app.clone();
     let state2 = Arc::clone(state);
     let _ = on_ui(app, state, move || {
-        let snapshot = state2.hub.snapshot("recording")?;
+        let snapshot = state2.hub.recorder_control_snapshot()?;
         let session = &snapshot["session"];
         if !error_matches_current_session(&presented, &snapshot) { return Ok(()); }
         let visible = state2.recorder.lock().map(|recorder| recorder.visible).unwrap_or(true);
@@ -230,7 +261,7 @@ fn reveal_hotkey_start_error(app: &AppHandle, state: &Arc<DesktopState>, error: 
     let _=on_ui(app,state,move|| {
         // Recheck on the actual UI execution, not when the background report
         // was queued. A second press may already have cancelled this same ID.
-        let snapshot=state2.hub.snapshot("recording")?;
+        let snapshot=state2.hub.recorder_control_snapshot()?;
         if !hotkey_start_error_is_current(&error,&snapshot){return Ok(());}
         publish_error(&state2,error.clone());
         let visible=state2.recorder.lock().map(|recorder|recorder.visible).unwrap_or(true);
@@ -247,7 +278,7 @@ fn refresh_mode_entry(app: &AppHandle, state: &Arc<DesktopState>) {
         let ui_handle = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let Some(state) = weak.upgrade() else { return; };
-            let snapshot = state.hub.snapshot("recording").ok();
+            let snapshot = state.hub.recorder_control_snapshot().ok();
             let visible = state.recorder.lock().map(|recorder| recorder.visible).unwrap_or(false);
             let enabled = snapshot.as_ref()
                 .is_some_and(|snapshot| mode_entry_enabled(snapshot, state.exit.load(Ordering::Acquire), visible));
@@ -573,7 +604,7 @@ fn recorder_visibility(app: &AppHandle, state: &Arc<DesktopState>, visible: bool
     let state2 = Arc::clone(state);
     recorder_visibility_ack(|work|on_ui(app,state,work),move || {
         if visible&&state2.exit.load(Ordering::Acquire)!=0 {return Err(native_error("app_exiting","正在退出，录音窗口不会启动"));}
-        if visible&&!recorder_start_may_show(&state2.hub.snapshot("recording")?) {
+        if visible&&!recorder_start_may_show(&state2.hub.recorder_control_snapshot()?) {
             return Err(native_error("cancelled","录音启动已取消"));
         }
         #[cfg(windows)] { win::visible(&window, &state2, visible) }
@@ -583,7 +614,7 @@ fn recorder_visibility(app: &AppHandle, state: &Arc<DesktopState>, visible: bool
 fn recorder_start_may_show(snapshot:&Value)->bool {
     let session=&snapshot["session"];
     session["cancelPending"]!=true
-        &&matches!(session["state"].as_str(),Some("starting"|"recording"|"finalizingASR"))
+        &&matches!(session["state"].as_str(),Some("starting"|"recording"|"finalizingAsr"|"finalizingASR"))
 }
 fn recorder_session_is_current(snapshot: &Value, id: &str, generation: u64) -> bool {
     let session=&snapshot["session"];
@@ -594,7 +625,7 @@ fn hide_recorder_for_session(app: &AppHandle, state: &Arc<DesktopState>, id: Str
     let window=app.get_webview_window("recording").ok_or_else(|| window_error("missing recorder"))?;
     let state2=Arc::clone(state);
     on_ui(app,state,move|| {
-        if !recorder_session_is_current(&state2.hub.snapshot("recording")?,&id,generation){return Ok(());}
+        if !recorder_session_is_current(&state2.hub.recorder_control_snapshot()?,&id,generation){return Ok(());}
         #[cfg(windows)] { win::visible(&window,&state2,false) }
         #[cfg(not(windows))] { let _=window;Err(native_error("unsupported_platform","MVP 需要 Windows")) }
     })
@@ -605,7 +636,7 @@ fn resize_recorder(app: &AppHandle, state: &Arc<DesktopState>, width: f64, heigh
     on_ui(app, state, move || {
         #[cfg(windows)] {
             if menu_open {
-                let snapshot = state2.hub.snapshot("recording")?;
+                let snapshot = state2.hub.recorder_control_snapshot()?;
                 if mode_menu_request(&snapshot, state2.exit.load(Ordering::Acquire)).is_err() {
                     return win::close_stale_mode(&window, &state2, Some(&snapshot));
                 }
@@ -616,14 +647,14 @@ fn resize_recorder(app: &AppHandle, state: &Arc<DesktopState>, width: f64, heigh
     })
 }
 fn request_recorder_mode(app: &AppHandle, state: &Arc<DesktopState>) -> Result<()> {
-    let snapshot = state.hub.snapshot("recording")?;
+    let snapshot = state.hub.recorder_control_snapshot()?;
     let request = mode_menu_request(&snapshot, state.exit.load(Ordering::Acquire))?;
     let error_identity = request.clone();
     let window = app.get_webview_window("recording").ok_or_else(|| window_error("missing recorder"))?;
     let state2 = Arc::clone(state);
     on_ui(app, state, move || {
         #[cfg(windows)] {
-            let before = state2.hub.snapshot("recording")?;
+            let before = state2.hub.recorder_control_snapshot()?;
             if !mode_request_is_current(&before, state2.exit.load(Ordering::Acquire), &request) {
                 win::close_stale_mode(&window, &state2, Some(&before))?;
                 return Ok(());
@@ -631,7 +662,7 @@ fn request_recorder_mode(app: &AppHandle, state: &Arc<DesktopState>) -> Result<(
             // Activate/show before publishing. The DOM receives this intent only
             // after native menu state is set, so its resize cannot recapture tray.
             win::open_mode_from_tray(&window, &state2, request.clone())?;
-            let activated = state2.hub.snapshot("recording");
+            let activated = state2.hub.recorder_control_snapshot();
             if !activated.as_ref().is_ok_and(|snapshot| mode_request_is_current(snapshot, state2.exit.load(Ordering::Acquire), &request)) {
                 win::close_stale_mode(&window, &state2, activated.as_ref().ok())?;
                 return activated.map(|_| ());
@@ -640,7 +671,7 @@ fn request_recorder_mode(app: &AppHandle, state: &Arc<DesktopState>) -> Result<(
             // Both payload and envelope are checked by the frontend. Also close
             // natively if a stop/new session won the publication race; a rejected
             // frontend event may not produce any resize(false) acknowledgement.
-            let after = state2.hub.snapshot("recording").ok();
+            let after = state2.hub.recorder_control_snapshot().ok();
             win::close_stale_mode(&window, &state2, after.as_ref())
         }
         #[cfg(not(windows))] { let _ = (window, state2, request); Err(native_error("unsupported_platform", "MVP 需要 Windows")) }
@@ -720,7 +751,7 @@ fn start_hotkeys(app: AppHandle, state: Arc<DesktopState>, shortcut: String) {
             async move {
                 let Some(state)=weak.upgrade()else{return;};
                 if state.exit.load(Ordering::Acquire)!=0{return;}
-                let before=state.hub.snapshot("recording").ok();
+                let before=state.hub.recorder_control_snapshot().ok();
                 let start_app=handle.clone();let start_state=Arc::downgrade(&state);
                 let result=state.hub.dispatch_hotkey_intent_with_start_error(intent,move|error| {
                     let Some(state)=start_state.upgrade()else{return;};
@@ -729,7 +760,7 @@ fn start_hotkeys(app: AppHandle, state: Arc<DesktopState>, shortcut: String) {
                     // queue, or reviving a cancelled/replaced session's error.
                     tauri::async_runtime::spawn_blocking(move|| {
                         if state.exit.load(Ordering::Acquire)!=0{return;}
-                        let Ok(snapshot)=state.hub.snapshot("recording")else{return;};
+                        let Ok(snapshot)=state.hub.recorder_control_snapshot()else{return;};
                         if hotkey_start_error_is_current(&error,&snapshot){reveal_hotkey_start_error(&start_app,&state,error);}
                     });
                 }).await;
@@ -986,7 +1017,7 @@ pub fn run() {
                 hub,
                 #[cfg(windows)]
                 updates,
-                exit: AtomicU8::new(0), hook_starting: AtomicBool::new(false), maintenance_starting: AtomicBool::new(false),maintenance:Mutex::new(None),ui_thread: std::thread::current().id(), recorder: Mutex::new(RecorderState::default()), mode_item: Mutex::new(None)
+                exit: AtomicU8::new(0), hook_starting: AtomicBool::new(false), maintenance_starting: AtomicBool::new(false),maintenance:Mutex::new(None),ui_thread: std::thread::current().id(), recorder: Mutex::new(RecorderState::default()), mode_item: Mutex::new(None), mode_events: Mutex::new(ModeEvents::default())
             });
             app.manage(Arc::clone(&state));
             let autostart_launch = std::env::args().any(|arg| arg == "--autostart");
@@ -1048,7 +1079,7 @@ pub fn run() {
                         let app = window.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
                             let result = async {
-                                let snapshot = state.hub.snapshot("recording")?;
+                                let snapshot = state.hub.recorder_control_snapshot()?;
                                 let session = &snapshot["session"];
                                 if let (Some(id), Some(generation)) = (session["sessionId"].as_str().or(session["id"].as_str()), session["generation"].as_u64()) {
                                     state.hub.command("recording", CommandRequest { name: "session.cancel".into(), payload: json!({
@@ -1105,8 +1136,39 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mode_refresh_ignores_second_subscriber_and_caption_only_updates() {
+        let mut gate = ModeEvents::default();
+        let mut event = AppEvent { sequence: 1, kind: "session".into(), session_id: Some("s".into()),
+            generation: Some(1), payload: json!({"state":"recording","sessionId":"s","generation":1}) };
+        assert!(gate.needs_refresh(&event));
+        assert!(!gate.needs_refresh(&event));
+        event.sequence += 1;
+        event.payload["partial"] = json!("updated");
+        assert!(!gate.needs_refresh(&event));
+        event.generation = Some(2);
+        event.payload["generation"] = json!(2);
+        event.sequence += 1;
+        assert!(gate.needs_refresh(&event));
+        assert!(mode_menu_request(&json!({"session":event.payload}), 0).is_ok());
+        event.sequence += 1;
+        event.payload["cancelPending"] = json!(true);
+        assert!(gate.needs_refresh(&event));
+        assert!(matches!(mode_menu_request(&json!({"session":event.payload}), 0), Err(e) if e.code == "mode_frozen"));
+        event.payload["cancelPending"] = json!(false);
+        event.sequence += 1;
+        assert!(gate.needs_refresh(&event));
+        event.sequence += 1;
+        event.payload["state"] = json!(crate::engine::SessionPhase::FinalizingAsr);
+        assert!(gate.needs_refresh(&event));
+        assert!(recorder_start_may_show(&json!({"session":event.payload})));
+        event.kind = "interrupted".into();
+        event.sequence += 1;
+        assert!(gate.needs_refresh(&event));
+        assert!(!gate.needs_refresh(&event));
+    }
     #[test] fn a_queued_start_surface_cannot_show_after_the_second_press_cancels() {
-        for phase in ["starting","recording","finalizingASR"] {
+        for phase in ["starting","recording","finalizingAsr","finalizingASR"] {
             let mut snapshot=live(phase,"first",7);
             assert!(recorder_start_may_show(&snapshot),"normal stop must still drain: {phase}");
             snapshot["session"]["cancelPending"]=json!(true);

@@ -34,11 +34,18 @@ impl AppHub {
         // Failed/terminal delivery decisions are never reset by a duplicate
         // completion callback, including an unavailable ledger write.
         if self.inner.lock().unwrap().active.as_ref().is_some_and(|s|s.id==id&&s.generation==generation&&(s.delivery.is_some()||s.delivery_failure_reason.is_some())){return;}
-        // Stop already cut audio. Resolve its bounded native inspection before
-        // making any delivery decision, including the no-target fallback.
+        // Only direct delivery needs a stop-time target. Preview and explicit
+        // retries can show their result while the native worker releases its
+        // resources. They never claim an input permit.
         let deadline=Instant::now()+Duration::from_millis(4300);
         let target_timed_out=loop {
-            let pending={let i=self.inner.lock().unwrap();i.active.as_ref().is_some_and(|s|s.id==id&&s.generation==generation&&!s.cancel.is_cancelled()&&!s.original_delivery_revoked&&s.target_capture_pending)};
+            let pending = {
+                let i = self.inner.lock().unwrap();
+                i.active.as_ref().is_some_and(|s|s.id==id && s.generation==generation
+                    && s.prefs.delivery_mode==DeliveryMode::Direct && s.reason==CreationReason::NormalInitial
+                    && s.phase==SessionPhase::Ready && !s.cancel.is_cancelled()
+                    && !s.original_delivery_revoked && s.target_capture_pending)
+            };
             if !pending {break false;}
             if Instant::now()>=deadline {break true;}
             std::thread::sleep(Duration::from_millis(10));

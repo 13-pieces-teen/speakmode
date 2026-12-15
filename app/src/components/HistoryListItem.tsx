@@ -1,4 +1,4 @@
-import type { Ref } from 'react';
+import { memo, type Ref } from 'react';
 import { modeLabel, type Dictation } from '../model';
 import { ModeIcon } from './ui';
 import './HistoryListItem.css';
@@ -10,7 +10,8 @@ interface HistoryListItemProps {
   buttonRef?: Ref<HTMLButtonElement>;
 }
 
-export function HistoryListItem({ record, selected, onSelect, buttonRef }: HistoryListItemProps) {
+export const HistoryListItem = memo(function HistoryListItem({ record, selected, onSelect, buttonRef }: HistoryListItemProps) {
+  const label = modeLabel(record);
   return (
     <button
       ref={buttonRef}
@@ -18,7 +19,7 @@ export function HistoryListItem({ record, selected, onSelect, buttonRef }: Histo
       className="history-record-button"
       data-selected={selected}
       aria-current={selected ? 'true' : undefined}
-      aria-label={`${record.title}，${record.group} ${record.time}，${modeLabel(record)}${record.modified ? '，已修改' : ''}`}
+      aria-label={`${record.title}，${record.group} ${record.time}，${label}${record.modified ? '，已修改' : ''}`}
       onClick={() => onSelect(record.id)}
     >
       <span className="history-record-title">{record.title}</span>
@@ -27,9 +28,9 @@ export function HistoryListItem({ record, selected, onSelect, buttonRef }: Histo
         <time className="history-record-time">{record.time}</time>
         {record.modified && <span className="history-record-modified">已修改</span>}
         <span className="history-record-mode">
-          <ModeIcon mode={record.mode} /><span>{modeLabel(record)}</span>
+          <ModeIcon mode={record.mode} /><span>{label}</span>
         </span>
       </span>
     </button>
   );
-}
+});

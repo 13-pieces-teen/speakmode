@@ -44,12 +44,107 @@ fn clock_admission_preserves_period_approximation_and_cutoff_after_stitching() {
 }
 
 #[test]
+fn colloquial_clocks_keep_minutes_and_qualifiers_across_recognition_cuts() {
+    for (clock, action, equivalent, changed) in [
+        ("今天下午三点半", "开会。", "今天下午3:30开会。", "今天下午四点半开会。"),
+        ("早上八点一刻之前", "到达。", "早上8:15前到达。", "早上8:15后到达。"),
+        ("早上八点三刻左右", "出发。", "早上8:45左右出发。", "早上8:45出发。"),
+        ("下周一三点半", "开会。", "下周一3:30开会。", "下周二3:30开会。"),
+        ("下午两点钟", "提醒我。", "下午2:00提醒我。", "上午2:00提醒我。"),
+        ("下午三点左右", "开始。", "下午3:00左右开始。", "下午3:00开始。"),
+    ] {
+        let phrase = format!("{clock}{action}");
+        for (cut, _) in clock.char_indices().skip(1) {
+            let items = [&phrase[..cut], &phrase[cut..]];
+            assert!(admitted(&items, equivalent), "{items:?} -> {equivalent}");
+            assert!(!admitted(&items, changed), "{items:?} -> {changed}");
+        }
+    }
+}
+
+#[test]
+fn explicit_measurements_preserve_bounds_units_and_order_across_recognition_cuts() {
+    let mut missed = Vec::new();
+    let mut blocked = Vec::new();
+    let mut cases = 0;
+    for (phrase, good, bad) in [
+        ("等待三到五分钟", "等待3至5分钟", "等待4至5分钟"),
+        ("等待三到五分钟", "等待180秒至300秒", "等待300秒至180秒"),
+        ("预计花三千到五千元", "预计花3000–5000元", "预计花4000–5000元"),
+        ("路程三点五公里", "路程3500米", "路程四点五公里"),
+        ("预算至少三千元", "预算最少3000元", "预算最多3000元"),
+        ("每人最多两百元", "每人至多200元", "每人200元"),
+        ("预算不超过三千元", "预算不高于3000元", "预算不低于3000元"),
+        ("降幅不低于百分之三", "降幅不低于3%", "降幅不高于3%"),
+        ("需要三到五人", "需要3到5人", "需要5人"),
+    ] {
+        for (cut, _) in phrase.char_indices() {
+            let items = [&phrase[..cut], &phrase[cut..]];
+            let items = if cut == 0 { &items[1..] } else { &items[..] };
+            cases += 1;
+            if !admitted(items, good) { blocked.push((phrase, cut)); }
+            if admitted(items, bad) { missed.push((phrase, cut)); }
+        }
+    }
+    assert!(missed.is_empty() && blocked.is_empty(),
+        "{cases} pairs; {} missed {missed:?}; {} blocked {blocked:?}", missed.len(), blocked.len());
+}
+
+#[test]
+fn prohibitions_preserve_the_direction_of_a_limit_across_fragments() {
+    for (input, good, bad) in [
+        ("预算不得超过三千元", "预算不能高于3000元", "预算不得低于3000元"),
+        ("等待时间不能少于五分钟", "等待时间不能低于300秒", "等待时间不能超过300秒"),
+        ("路程不可超过三公里", "路程不超过3000米", "路程不可低于3000米"),
+    ] {
+        for (at, _) in input.char_indices() {
+            let split = [&input[..at], &input[at..]];
+            let parts = if at == 0 { &split[1..] } else { &split[..] };
+            assert!(admitted(parts, good), "{parts:?} -> {good}");
+            assert!(!admitted(parts, bad), "{parts:?} -> {bad}");
+        }
+    }
+}
+
+#[test]
+fn explicit_payment_roles_and_negations_are_bound_to_the_amount() {
+    for (raw, good, bad) in [
+        ("预算三千元，已付五百元。", "已付500元，预算为3000元。", "预算500元，已付3000元。"),
+        ("预算不是三千元，而是五千元。", "预算并非3000元，而是5000元。", "预算不是5000元，而是3000元。"),
+        ("预算至少三千元，已付至多五百元。", "已付最多500元，预算最少3000元。", "预算至多3000元，已付至少500元。"),
+    ] {
+        assert!(admitted(&[raw], good), "{raw} -> {good}");
+        assert!(!admitted(&[raw], bad), "{raw} -> {bad}");
+    }
+}
+
+#[test]
+fn measured_ranges_keep_shared_scale_and_explicit_correction_boundaries() {
+    let input = ["预算至", "少三千", "元，不对，是三千五百元。"];
+    assert!(admitted(&input, "预算最少3500元。"));
+    assert!(!admitted(&input, "预算最多3500元。"));
+    assert!(!admitted(&input, "预算至少3000元。"));
+    let short = ["预计花三到", "五万元。"];
+    assert!(admitted(&short, "预计花3-5万元。"));
+    assert!(!admitted(&short, "预计花4-5万元。"));
+    assert!(!admitted(&short, "预计花3元至5万元。"));
+    assert!(admitted(&["等待三分", "钟至五", "分钟。"], "等待3 - 5分钟。"));
+    assert!(!admitted(&["等待三分钟至五分钟。"], "等待3分钟和5分钟。"));
+    assert!(admitted(&["需要三到五千克。"], "需要3-5公斤。"));
+    assert!(!admitted(&["需要三到五千克。"], "需要3-5公里。"));
+}
+
+#[test]
 fn adjacent_clock_correction_retires_only_the_same_repeated_action() {
     let input = ["下午三点", "零五开会，不对，下午三点", "零七开会。"];
     assert!(admitted(&input, "下午3:07开会。"));
     assert!(!admitted(&input, "下午3:05开会。"));
     let different_action = ["下午三点零五交付，不对，下午三点零七开会。"];
     assert!(!admitted(&different_action, "下午3:07开会。"));
+    let corrected = ["下午三点", "半开会，不对，下午三点", "三刻开会。"];
+    assert!(admitted(&corrected, "下午3:45开会。"));
+    assert!(!admitted(&corrected, "下午3:30开会。"));
+    assert!(!admitted(&["下午三点半交付，不对，下午三点一刻开会。"], "下午3:15开会。"));
 }
 
 #[test]

@@ -23,6 +23,10 @@ use semantics::{analysis_spans as effective_spans, Span};
 
 pub(super) use review_admission::digit_strings::{digit as fragment_digit, labeled_prefix as fragment_identifier_prefix};
 
+pub(super) fn fragment_measure_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    facts::measures::fragment_ranges(text)
+}
+
 pub(super) fn fragment_clock_range(text: &str, start: usize) -> Option<(usize, usize)> {
     facts::fragment_clock_range(text, start)
 }

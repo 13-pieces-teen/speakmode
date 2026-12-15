@@ -40,7 +40,7 @@ impl DbTicket {
  pub fn is_complete(&self)->bool {self.outcome.result.lock().unwrap_or_else(|p|p.into_inner()).is_some()}
 }
 struct Job {command:DbCommand,guard:Option<Arc<CommitGuard>>,outcome:Arc<Outcome>,bytes:usize,cleanup_key:Option<String>,statistics_event:bool}
-struct Shared {snapshot:Mutex<Option<DbSnapshot>>,cache_error:Mutex<Option<StoreError>>,admission:Mutex<bool>,outstanding:AtomicUsize,bytes:AtomicUsize,owner_released:AtomicBool,stopping:AtomicBool,shutdown:Arc<Outcome>,cleanup:Mutex<Option<(String,Arc<Outcome>)>>,memory_cleanup:Mutex<HashSet<(String,u64)>>,statistics_incomplete:AtomicBool}
+struct Shared {snapshot:Mutex<Option<Arc<DbSnapshot>>>,cache_error:Mutex<Option<StoreError>>,admission:Mutex<bool>,outstanding:AtomicUsize,bytes:AtomicUsize,owner_released:AtomicBool,stopping:AtomicBool,shutdown:Arc<Outcome>,cleanup:Mutex<Option<(String,Arc<Outcome>)>>,memory_cleanup:Mutex<HashSet<(String,u64)>>,statistics_incomplete:AtomicBool}
 pub struct DbClient {wake:Sender<()>,normal:Sender<Job>,critical:Sender<Job>,cleanup:Sender<Job>,shared:Arc<Shared>,options:DbOptions}
 impl Clone for DbClient {fn clone(&self)->Self {Self{wake:self.wake.clone(),normal:self.normal.clone(),critical:self.critical.clone(),cleanup:self.cleanup.clone(),shared:self.shared.clone(),options:self.options.clone()}}}
 impl DbClient {
@@ -57,7 +57,12 @@ impl DbClient {
   brecv.recv().map_err(|_|StoreError::WorkerStopped)??;
   Ok(Self{wake,normal,critical,cleanup,shared,options})
  }
- pub fn snapshot(&self)->DbSnapshot {self.shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_ref().expect("bootstrap installs a snapshot").clone()}
+ // Take a coherent view under the lock. Clone individual fields or encode
+ // after releasing it. Never retain a full view across long-running work.
+ pub(crate) fn shared_snapshot(&self)->Arc<DbSnapshot> {
+  self.shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_ref().expect("bootstrap installs a snapshot").clone()
+ }
+ pub fn snapshot(&self)->DbSnapshot {self.shared_snapshot().as_ref().clone()}
  pub fn cache_error(&self)->Option<StoreError> {self.shared.cache_error.lock().unwrap_or_else(|p|p.into_inner()).clone()}
  pub fn outstanding(&self)->usize {self.shared.outstanding.load(Ordering::SeqCst)}
  pub fn queued_bytes(&self)->usize {self.shared.bytes.load(Ordering::SeqCst)}
@@ -111,9 +116,31 @@ impl DbCommand {
 
 fn today()->String {chrono::Local::now().format("%Y-%m-%d").to_string()}
 fn build_snapshot(store:&Store,date:&str,revision:u64)->StoreResult<DbSnapshot>{store.read_consistent(|store|Ok(DbSnapshot{revision,onboarding:store.onboarding()?,personalization:store.personalization()?,preferences:store.preferences()?,provider_config:store.provider_config()?,modes:store.list_modes()?,dictionary:store.dictionary()?,usage:store.usage_today(date)?,temporary_result:store.latest_temporary_result()?}))}
-fn refresh(store:&Store,shared:&Shared,date:&str)->StoreResult<DbSnapshot>{
+fn refresh(store:&Store,shared:&Shared,date:&str)->StoreResult<Arc<DbSnapshot>>{
  let revision=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_ref().map_or(1,|s|s.revision.saturating_add(1));
- match build_snapshot(store,date,revision){Ok(snapshot)=>{*shared.snapshot.lock().unwrap_or_else(|p|p.into_inner())=Some(snapshot.clone());*shared.cache_error.lock().unwrap_or_else(|p|p.into_inner())=None;Ok(snapshot)},Err(error)=>{*shared.cache_error.lock().unwrap_or_else(|p|p.into_inner())=Some(error.clone());Err(error)}}
+ match build_snapshot(store,date,revision){Ok(snapshot)=>{let snapshot=Arc::new(snapshot);*shared.snapshot.lock().unwrap_or_else(|p|p.into_inner())=Some(snapshot.clone());*shared.cache_error.lock().unwrap_or_else(|p|p.into_inner())=None;Ok(snapshot)},Err(error)=>{*shared.cache_error.lock().unwrap_or_else(|p|p.into_inner())=Some(error.clone());Err(error)}}
+}
+// A correction can both add a term and replace a private revision in a
+// single commit. Publish both effects under the same lock before a full
+// refresh, which can fail for unrelated reasons such as unreadable preferences.
+fn publish_content_change(shared: &Shared, value: &DbValue, clears_temporary: bool) {
+    let (dictionary, detail) = match value {
+        DbValue::Dictionary(dictionary) => (Some(dictionary), None),
+        DbValue::Detail(detail) => (None, Some(detail)),
+        DbValue::Correction(receipt) => (receipt.dictionary.as_ref(), Some(&receipt.detail)),
+        _ => (None, None),
+    };
+    let redact = clears_temporary || detail.is_some_and(|detail|
+        detail.session.seed.storage_policy == StoragePolicy::MemoryOnly && detail.output.is_some());
+    if dictionary.is_none() && !redact { return; }
+    let mut cache = shared.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(current) = cache.as_mut() else { return; };
+    if dictionary.is_none() && current.temporary_result.is_none() { return; }
+    let snapshot = Arc::make_mut(current);
+    if let Some(dictionary) = dictionary { snapshot.dictionary = dictionary.clone(); }
+    // Only a successful refresh may expose the replacement body.
+    if redact { snapshot.temporary_result = None; }
+    snapshot.revision = snapshot.revision.saturating_add(1);
 }
 fn validate_guard(store:&Store,command:&DbCommand,guard:Option<&CommitGuard>)->StoreResult<()> {
  let identity:Option<(&str,Option<u64>)>=match command{
@@ -211,23 +238,16 @@ fn worker(path:Option<PathBuf>,options:DbOptions,shared:Arc<Shared>,normal:Recei
   // does not affect execution, cache publication, or reservation lifetime.
   let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
    if let Some(error)=store.health_error(){return Err(error);}
-   let result=if let DbCommand::ReadSnapshot{date}=&command{refresh(&store,&shared,date).map(DbValue::Snapshot)}else if writes{execute(&mut store,command,job.guard.clone())}else{execute_read(&store,command)};
+   let result=if let DbCommand::ReadSnapshot{date}=&command{refresh(&store,&shared,date).map(|snapshot|DbValue::Snapshot(snapshot.as_ref().clone()))}else if writes{execute(&mut store,command,job.guard.clone())}else{execute_read(&store,command)};
    if let Some(error)=store.health_error(){return Err(error);}
    // A successfully committed write is never relabelled failed because this read fails.
-   if result.is_ok()&&writes{
+   if let (true, Ok(value)) = (writes, &result) {
     // The next session must freeze the committed model, region, and version even
     // if an unrelated snapshot query fails after the provider update commits.
-    if let Ok(DbValue::ProviderConfig(config))=&result {if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut(){snapshot.provider_config=config.clone();snapshot.revision=snapshot.revision.saturating_add(1);}}
-    // Publish the committed vocabulary even if an unrelated full-cache read fails.
-    // Deleted terms cannot survive in the session-start cache after a successful delete.
-    if let Ok(DbValue::Dictionary(dictionary))=&result {if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut(){snapshot.dictionary=dictionary.clone();snapshot.revision=snapshot.revision.saturating_add(1);}}
+    if let DbValue::ProviderConfig(config)=value {if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut().map(Arc::make_mut){snapshot.provider_config=config.clone();snapshot.revision=snapshot.revision.saturating_add(1);}}
     // A committed disable/delete is visible to the next task even if another cache query fails.
-    if let Ok(DbValue::Personalization(config))=&result {if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut(){snapshot.personalization=config.clone();snapshot.temporary_result=None;snapshot.revision=snapshot.revision.saturating_add(1);}}
-    // Never keep removed/replaced MemoryOnly bodies merely because an unrelated
-    // preferences/Mode query prevents a complete cache refresh. Old counters remain
-    // explicitly stale under cache_error; they are never replaced by invented zeroes.
-    let replaces_temporary=matches!(&result,Ok(DbValue::Detail(detail)) if detail.session.seed.storage_policy==StoragePolicy::MemoryOnly&&detail.output.is_some());
-    if clears_temporary||replaces_temporary{if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut(){if snapshot.temporary_result.take().is_some(){snapshot.revision=snapshot.revision.saturating_add(1);}}}
+    if let DbValue::Personalization(config)=value {if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut().map(Arc::make_mut){snapshot.personalization=config.clone();snapshot.temporary_result=None;snapshot.revision=snapshot.revision.saturating_add(1);}}
+    publish_content_change(&shared, value, clears_temporary);
     if refresh_snapshot {let _=refresh(&store,&shared,&today());}
    }result
   }));
@@ -236,7 +256,7 @@ fn worker(path:Option<PathBuf>,options:DbOptions,shared:Arc<Shared>,normal:Recei
   finish_job(&shared,job,result);
  }
  store.clear_temporary_results();
- if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut(){snapshot.temporary_result=None;}
+ if let Some(snapshot)=shared.snapshot.lock().unwrap_or_else(|p|p.into_inner()).as_mut().map(Arc::make_mut){snapshot.temporary_result=None;}
  let mut health=fatal.or_else(||store.health_error());
  if health.is_none(){if let Err(error)=store.finish_statistics_run(shared.statistics_incomplete.load(Ordering::SeqCst)){health=Some(error);}}
  drop(store); // The connection and all MemoryOnly bodies are gone BEFORE the owner ACK.

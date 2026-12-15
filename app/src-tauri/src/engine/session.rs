@@ -7,7 +7,7 @@ use tokio::sync::{mpsc,oneshot,Notify};
 use super::diagnostics::{Stage,Origin,TraceHandle,BridgeTelemetry,DiagnosticsRecorder,RewriteOutcome};
 #[path="capture_bridge.rs"]
 mod capture_bridge;
-use capture_bridge::{CaptureSource,FrameLimit};
+use capture_bridge::{CaptureOutcome,CaptureSource,FrameLimit};
 #[path="retry_audio.rs"]
 mod retry_audio;
 #[path="recovery.rs"]
@@ -105,6 +105,12 @@ pub struct LiveSession {
     pub recovery_candidate_id:Option<String>,
     pub can_retry_save:bool,pub retry_kind:Option<String>,pub error_code:Option<String>,
     pub recording_limit_remaining_ms:Option<u64>,pub cancel_pending:bool,
+    // Only ordered live events may omit an unchanged prefix. Snapshots,
+    // commands and retained recoveries always contain the complete transcript.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub caption_start:Option<usize>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub retry_audio_progress:Option<retry_audio::ReplayProgress>,
     pub captions:Vec<CaptionItem>,pub capture_ready:bool,pub provider_ready:bool,
     pub caption_render_token:Option<String>,
     #[serde(skip_serializing_if="Option::is_none")]
@@ -130,11 +136,12 @@ pub(crate) struct ActiveSession {
     pub id:String,pub generation:u64,phase:SessionPhase,prefs:Preferences,pub(crate) original_config:ProviderConfig,config:ProviderConfig,processing_stage:Option<&'static str>,mode:ModeSnapshot,dictionary:DictionarySnapshot,
     started_at:String,started_intent:Instant,finished_intent:Option<Instant>,ended_at:Option<String>,capture_duration_ms:u64,
     recording_limit_ms:u64,recording_limit_remaining_ms:Option<u64>,
+    caption_dirty_from:usize,retry_sent_samples:u64,
     first_samples:bool,provider_ready:bool,level:f32,captions:Vec<CaptionItem>,error:Option<ApiError>,
     stop:Arc<AtomicBool>,cancel:CancellationToken,worker_released:bool,
     source:Option<SourceRevision>,output:Option<OutputRevision>,
     recovery_candidate:Option<HistoryCandidate>,
-    pending:Option<(String,PendingCommit)>,cache:Option<Vec<i16>>,cache_complete:bool,cache_created:Option<Instant>,
+    pending:Option<(String,PendingCommit)>,cache:Option<Arc<Vec<i16>>>,cache_complete:bool,cache_created:Option<Instant>,
     target:Option<platform::delivery::TargetSnapshot>,target_capture_pending:bool,input_context_capture_pending:bool,
     target_application:Option<String>,writing_scene:Option<AppWritingScene>,
     input_context:Option<app_writing::CapturedInput>,input_context_status:InputContextStatus,input_context_frozen:bool,
@@ -146,6 +153,11 @@ pub(crate) struct ActiveSession {
     processing_worker_released:bool,db_pending:usize,cancel_pending:bool,
 }
 impl ActiveSession {
+    fn accepts_asr(&self, id: &str, generation: u64, attempt: &str) -> bool {
+        self.id == id && self.generation == generation
+            && matches!(self.phase,SessionPhase::Starting|SessionPhase::Recording|SessionPhase::FinalizingAsr)
+            && self.asr_attempt_id.as_deref() == Some(attempt) && !self.cancel.is_cancelled()
+    }
     pub(super) fn revoke_personalization(&mut self,disabled:bool,deleted:&[String]) {
         if let Some(profile)=self.output.as_mut().and_then(|o|o.writing_receipt.as_mut()).and_then(|r|r.personalization.as_mut()) {
             if profile.profile_id.as_ref().is_some_and(|id|deleted.contains(id)){profile.clear_reference();}
@@ -204,19 +216,48 @@ impl ActiveSession {
     }
     pub(crate) fn discard_deleted_content(&mut self){
         self.recovery_candidate=None;
-        self.phase=SessionPhase::Cancelled;self.finished_intent=Some(Instant::now());self.error=None;self.discard_input_context();self.pending=None;self.cache=None;self.cache_complete=false;self.cache_created=None;self.source=None;self.output=None;self.captions.clear();
+        self.phase=SessionPhase::Cancelled;self.finished_intent=Some(Instant::now());self.error=None;self.discard_input_context();self.pending=None;self.cache=None;self.cache_complete=false;self.cache_created=None;self.source=None;self.output=None;self.captions.clear();self.caption_dirty_from=0;
         if let Some(delivery)=self.delivery.as_mut(){if matches!(delivery.state,DeliveryState::Prepared|DeliveryState::Dispatched){delivery.state=DeliveryState::Unconfirmed;delivery.reason=Some("deletedBeforeReceipt".into());}}
     }
     pub(crate) fn view(&self)->LiveSession {
+        self.view_from(0)
+    }
+    // Advance only under the publication lock. A concurrent state.snapshot
+    // may see a newer edit but must never acknowledge it for the other window.
+    pub(super) fn event_view(&mut self)->LiveSession {
+        let live=matches!(self.phase,SessionPhase::Starting|SessionPhase::Recording
+            |SessionPhase::FinalizingAsr|SessionPhase::Rewriting);
+        let start=if live&&self.onboarding_lesson.is_none()&&self.asr_attempt_id.is_some() {
+            self.caption_dirty_from.min(self.captions.len())
+        }else{0};
+        self.caption_dirty_from=self.captions.len();
+        self.view_from(start)
+    }
+    fn can_recover(&self)->bool {
+        self.resources_released()&&matches!(self.phase,SessionPhase::Failed|SessionPhase::Incomplete)
+            &&!self.error.as_ref().is_some_and(|e|e.code=="cancel_cleanup_failed")
+    }
+    fn can_retry_asr(&self)->bool {
+        self.can_recover()&&self.pending.is_none()&&self.source.is_none()&&self.cache_complete
+            &&self.cache.as_ref().is_some_and(|pcm|!pcm.is_empty())
+            &&self.cache_created.is_some_and(|t|t.elapsed()<AUDIO_CACHE_RETENTION)
+    }
+    fn can_retry_rewrite(&self)->bool {
+        self.can_recover()&&self.source.is_some()&&self.pending.is_none()
+    }
+    fn view_from(&self,start:usize)->LiveSession {
         let released=self.resources_released();
-        let problem=matches!(self.phase,SessionPhase::Failed|SessionPhase::Incomplete)&&!self.error.as_ref().is_some_and(|e|e.code=="cancel_cleanup_failed");
-        let can_retry_save=released&&problem&&self.pending.is_some();
-        let can_retry_asr=released&&problem&&self.pending.is_none()&&self.source.is_none()&&self.cache_complete&&self.cache.as_ref().is_some_and(|pcm|!pcm.is_empty())&&self.cache_created.is_some_and(|t|t.elapsed()<AUDIO_CACHE_RETENTION);
-        let can_retry_rewrite=released&&problem&&self.source.is_some()&&self.pending.is_none();
+        let can_retry_save=self.can_recover()&&self.pending.is_some();
+        let can_retry_asr=self.can_retry_asr();
+        let can_retry_rewrite=self.can_retry_rewrite();
         let recovery_candidate_id=if can_retry_rewrite&&!self.cancel.is_cancelled() {
             self.recovery_candidate.as_ref().map(|candidate|candidate.revision.id.clone())
         }else{None};
-        LiveSession{recovery_candidate_id,processing_stage:self.processing_stage,onboarding_lesson:self.onboarding_lesson,writing_language:self.prefs.app_writing.output_language,input_context_status:self.input_context_status,writing_scene:self.writing_scene,rewrite_fallback:self.output.as_ref().and_then(|output|output.rewrite_fallback),rewrite_recovery:self.output.as_ref().and_then(|output|output.rewrite_recovery),captions:self.captions.clone(),capture_ready:self.first_samples,provider_ready:self.provider_ready,caption_render_token:self.caption_render_token.clone(),id:self.id.clone(),session_id:self.id.clone(),generation:self.generation,state:self.phase,mode_snapshot:self.mode.clone(),level:self.level,partial:self.captions.iter().map(|i|i.text.as_str()).collect::<Vec<_>>().join(" "),error:self.error.as_ref().map(|e|e.message.clone()),delivery_state:self.delivery.as_ref().map(|d|d.state).or_else(||self.delivery_failure_reason.as_ref().map(|_|DeliveryState::Failed)),delivery_failure_reason:self.delivery.as_ref().and_then(|d|d.reason.clone()).or_else(||self.delivery_failure_reason.clone()),recoverable_content_id:(!self.captions.is_empty()||self.source.is_some()).then(||self.id.clone()),pending_commit_id:self.pending.as_ref().map(|(id,_)|id.clone()),commit_stage:self.pending.as_ref().map(|(_,p)|match p{PendingCommit::Source(_,_)=>"sourceCheckpoint",PendingCommit::Ready(_)=>"ready"}.into()),worker_released:released,asr_attempt_id:self.asr_attempt_id.clone(),can_retry_asr,can_retry_rewrite,can_use_source:can_retry_rewrite,can_copy_recovery:!self.captions.is_empty()||self.source.is_some(),source_revision_id:self.source.as_ref().map(|s|s.id.clone()),can_retry_save,retry_kind:if can_retry_save{Some("save".into())}else if can_retry_asr{Some("asr".into())}else if can_retry_rewrite{Some("rewrite".into())}else{None},error_code:self.error.as_ref().map(|e|e.code.clone()),recording_limit_remaining_ms:self.recording_limit_remaining_ms,cancel_pending:self.cancel_pending}
+        let partial=if start==0 {
+            self.captions.iter().map(|i|i.text.as_str()).collect::<Vec<_>>().join(" ")
+        }else{String::new()};
+        LiveSession{caption_start:(start>0).then_some(start),retry_audio_progress:self.replay_progress(),
+            recovery_candidate_id,processing_stage:self.processing_stage,onboarding_lesson:self.onboarding_lesson,writing_language:self.prefs.app_writing.output_language,input_context_status:self.input_context_status,writing_scene:self.writing_scene,rewrite_fallback:self.output.as_ref().and_then(|output|output.rewrite_fallback),rewrite_recovery:self.output.as_ref().and_then(|output|output.rewrite_recovery),captions:self.captions[start..].to_vec(),capture_ready:self.first_samples,provider_ready:self.provider_ready,caption_render_token:self.caption_render_token.clone(),id:self.id.clone(),session_id:self.id.clone(),generation:self.generation,state:self.phase,mode_snapshot:self.mode.clone(),level:self.level,partial,error:self.error.as_ref().map(|e|e.message.clone()),delivery_state:self.delivery.as_ref().map(|d|d.state).or_else(||self.delivery_failure_reason.as_ref().map(|_|DeliveryState::Failed)),delivery_failure_reason:self.delivery.as_ref().and_then(|d|d.reason.clone()).or_else(||self.delivery_failure_reason.clone()),recoverable_content_id:(!self.captions.is_empty()||self.source.is_some()).then(||self.id.clone()),pending_commit_id:self.pending.as_ref().map(|(id,_)|id.clone()),commit_stage:self.pending.as_ref().map(|(_,p)|match p{PendingCommit::Source(_,_)=>"sourceCheckpoint",PendingCommit::Ready(_)=>"ready"}.into()),worker_released:released,asr_attempt_id:self.asr_attempt_id.clone(),can_retry_asr,can_retry_rewrite,can_use_source:can_retry_rewrite,can_copy_recovery:!self.captions.is_empty()||self.source.is_some(),source_revision_id:self.source.as_ref().map(|s|s.id.clone()),can_retry_save,retry_kind:if can_retry_save{Some("save".into())}else if can_retry_asr{Some("asr".into())}else if can_retry_rewrite{Some("rewrite".into())}else{None},error_code:self.error.as_ref().map(|e|e.code.clone()),recording_limit_remaining_ms:self.recording_limit_remaining_ms,cancel_pending:self.cancel_pending}
     }
     pub(crate) fn adopt_first_history_result(&mut self,detail:&HistoryDetail) {
         if self.id!=detail.session.seed.id||self.generation!=detail.session.seed.generation||self.source.as_ref().is_none_or(|s|s.id!=detail.source.id){return;}
@@ -269,6 +310,7 @@ impl Drop for StopTargetLease<'_> {
             s.target_capture_pending=false;s.input_context_capture_pending=false;
             if s.input_context_status==InputContextStatus::Pending {s.input_context_status=InputContextStatus::Unavailable;}
         }}
+        self.hub.stop_context_changed.notify_waiters();
         self.hub.publish_session();
     }
 }
@@ -280,12 +322,25 @@ fn matching<'a>(inner:&'a mut Inner,p:&Value)->Result<&'a mut ActiveSession> {
 }
 
 impl AppHub {
+    // Desktop control decisions need neither dictation contents nor settings.
+    // Keep this internal projection consistent with LiveSession serialization.
+    pub(crate) fn recorder_control_snapshot(&self) -> Result<Value> {
+        let mut inner = self.inner.lock().map_err(|_| ApiError::new("session_unavailable", "session", "无法读取当前口述状态"))?;
+        inner.expire_audio_caches(&self.db);
+        let session = inner.active.as_ref().map(|s| json!({
+            "sessionId": s.id, "generation": s.generation, "state": s.phase,
+            "cancelPending": s.cancel_pending, "errorCode": s.error.as_ref().map(|e| &e.code),
+        }));
+        Ok(json!({"session": session}))
+    }
     fn accept_capture_cache(&self,id:&str,generation:u64,summary:&CaptureSummary,cache:Vec<i16>,cache_created:Instant) {
         let mut inner=self.inner.lock().unwrap();
         if let Some(session)=inner.active.as_mut().filter(|s|s.id==id&&s.generation==generation){
             session.worker_released=true;session.capture_duration_ms=summary.duration_ms().min(session.recording_limit_ms);
             if session.phase!=SessionPhase::Cancelled&&!session.cancel.is_cancelled(){
-                session.cache_complete=summary.complete;session.cache=Some(cache);session.cache_created=Some(cache_created);
+                session.cache_complete=summary.complete&&!summary.cancelled&&!cache.is_empty();
+                session.cache=session.cache_complete.then(||Arc::new(cache));
+                session.cache_created=Some(cache_created);
             }
             if session.ended_at.is_none(){session.ended_at=Some(chrono::Local::now().to_rfc3339());}
         }
@@ -326,23 +381,53 @@ impl AppHub {
     fn processing_lease(self:&Arc<Self>,id:&str,generation:u64)->ProcessingLease{
         ProcessingLease{hub:Arc::clone(self),id:id.into(),generation,trace:self.trace(id,generation)}
     }
+    fn mark_caption_change(&self, s: &mut ActiveSession, from: usize, received_at: Instant) {
+        s.caption_dirty_from = s.caption_dirty_from.min(from);
+        if s.caption_render_token.is_none() && s.captions[from..].iter().any(|item| !item.text.trim().is_empty()) {
+            self.diagnostics.mark_at(s.diagnostic_trace.as_ref(), Stage::FirstCaptionReceived, received_at);
+            s.caption_render_token = Some(Uuid::new_v4().to_string());
+        }
+    }
+    fn accept_caption_patch(&self, id: &str, generation: u64, attempt: &str, patch: asr::CaptionPatch) -> bool {
+        let received_at = Instant::now();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // Drop stale callbacks. Only a live session with a missing base
+            // needs the assembler to replay the full snapshot synchronously.
+            let Some(s) = inner.active.as_mut().filter(|s| s.accepts_asr(id, generation, attempt)) else { return true; };
+            let Some(index) = patch.apply(&mut s.captions) else { return false; };
+            self.mark_caption_change(s, index, received_at);
+        }
+        self.publish_session();
+        true
+    }
     fn accept_asr_progress(&self,id:&str,generation:u64,attempt:&str,progress:AsrProgress){
         let received_at=Instant::now();
-        {let mut i=self.inner.lock().unwrap();if let Some(s)=i.active.as_mut().filter(|s|s.id==id&&s.generation==generation&&s.asr_attempt_id.as_deref()==Some(attempt)&&!s.cancel.is_cancelled()){
-            let trace=s.diagnostic_trace.as_ref();
-            match progress{
-                AsrProgress::Configured=>{s.provider_ready=true;self.diagnostics.mark_at(trace,Stage::ProviderReadyReceived,received_at);if s.first_samples&&s.phase==SessionPhase::Starting{s.phase=SessionPhase::Recording;}},
-                AsrProgress::Caption(items)=>{
-                    if items.iter().any(|item|!item.text.trim().is_empty()){
-                        self.diagnostics.mark_at(trace,Stage::FirstCaptionReceived,received_at);
-                        s.caption_render_token.get_or_insert_with(||Uuid::new_v4().to_string());
-                    }
-                    s.captions=items;
-                },
-                AsrProgress::SpeechStart=>self.diagnostics.mark_at(trace,Stage::ProviderSpeechStartedReceived,received_at),
-                AsrProgress::Diagnostics(metadata)=>self.diagnostics.asr(trace,&metadata),
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(s) = inner.active.as_mut().filter(|s| s.accepts_asr(id, generation, attempt)) else { return };
+            let trace = s.diagnostic_trace.as_ref();
+            match progress {
+                AsrProgress::Configured => {
+                    self.diagnostics.mark_at(trace, Stage::ProviderReadyReceived, received_at);
+                    let entering_recording = s.first_samples && s.phase == SessionPhase::Starting;
+                    if s.provider_ready && !entering_recording { return; }
+                    s.provider_ready = true;
+                    if entering_recording { s.phase = SessionPhase::Recording; }
+                }
+                AsrProgress::Caption(items) => {
+                    let from = items.iter().zip(&s.captions).take_while(|(a, b)| a == b).count();
+                    if from == items.len() && from == s.captions.len() { return; }
+                    s.captions = items;
+                    self.mark_caption_change(s, from, received_at);
+                }
+                // Telemetry updates the diagnostics recorder only. Re-sending the
+                // entire transcript to both webviews would publish no new state.
+                AsrProgress::SpeechStart => return self.diagnostics.mark_at(trace, Stage::ProviderSpeechStartedReceived, received_at),
+                AsrProgress::Diagnostics(metadata) => return self.diagnostics.asr(trace, &metadata),
             }
-        }}self.publish_session();
+        }
+        self.publish_session();
     }
     pub(super) fn caption_rendered(&self,p:&Value)->Result<Value>{
         let received_at=Instant::now();
@@ -367,16 +452,16 @@ impl AppHub {
             if !platform::audio::capture_resources_released(){return Err(ApiError::new("capture_busy","session","上一条采音尚未释放，请稍候"));}
             if i.active.as_ref().is_some_and(ActiveSession::busy){return Err(ApiError::new("session_busy","session","正在处理或释放上一条口述，请稍候"));}
             let lesson=self.onboarding_start_lesson(&i)?;
-            let cache=self.db.snapshot();let mut prefs=cache.preferences;
-            if let Some(lesson)=lesson { prefs.delivery_mode=DeliveryMode::Preview;prefs.default_mode_id=lesson.mode_id().into();prefs.app_writing.enabled=false;prefs.app_writing.input_context_enabled=false; }let config=cache.provider_config;let dictionary=cache.dictionary;cloud::endpoints(&config)?;
+            let cache=self.db.shared_snapshot();let mut prefs=cache.preferences.clone();
+            if let Some(lesson)=lesson { prefs.delivery_mode=DeliveryMode::Preview;prefs.default_mode_id=lesson.mode_id().into();prefs.app_writing.enabled=false;prefs.app_writing.input_context_enabled=false; }let config=cache.provider_config.clone();let dictionary=cache.dictionary.clone();cloud::endpoints(&config)?;
             if !i.key_configured{return Err(ApiError::new("key_required","configuration","请先在设置中配置云服务 Key"));}
             let recording_limit_ms=cloud::models::validate_asr_adapter(&config)?.product_audio_limit_seconds.saturating_mul(1000).min(RECORDING_LIMIT_MS);
-            let mode:ModeSnapshot=cache.modes.into_iter().find(|m|m.id==prefs.default_mode_id).ok_or_else(||ApiError::new("notFound","mode","默认整理方式已删除"))?.into();
+            let mode:ModeSnapshot=cache.modes.iter().find(|m|m.id==prefs.default_mode_id).cloned().ok_or_else(||ApiError::new("notFound","mode","默认整理方式已删除"))?.into();
             let generation=i.active.as_ref().map(|s|s.generation+1).unwrap_or(1);
             let id=Uuid::new_v4().to_string();
             i.park_retryable_failure(&self.db);
             i.guards.insert(id.clone(),Arc::new(CommitGuard::new(id.clone(),generation)));
-            i.active=Some(ActiveSession{personalization:cache.personalization,personalization_commit:None,onboarding_lesson:lesson,diagnostic_trace:self.diagnostics.begin(&id,generation,origin,intent,&config,&mode),caption_render_token:None,id:id.clone(),generation,phase:SessionPhase::Starting,prefs:prefs.clone(),original_config:config.clone(),config:config.clone(),processing_stage:None,mode:mode.clone(),dictionary:dictionary.clone(),started_at:now(),started_intent:intent,finished_intent:None,ended_at:None,capture_duration_ms:0,recording_limit_ms,recording_limit_remaining_ms:None,first_samples:false,provider_ready:false,level:0.0,captions:Vec::new(),error:None,stop:Arc::new(AtomicBool::new(false)),cancel:CancellationToken::new(),worker_released:true,source:None,output:None,recovery_candidate:None,pending:None,cache:None,cache_complete:false,cache_created:None,target:None,target_application:None,writing_scene:None,input_context_frozen:false,input_context:None,input_context_status:if prefs.app_writing.input_context_enabled {InputContextStatus::Pending}else{InputContextStatus::Disabled},target_capture_pending:false,input_context_capture_pending:false,target_capture_failure_reason:None,delivery_failure_reason:None,delivery:None,reason:CreationReason::NormalInitial,asr_attempt_id:None,delivery_permit:None,delivery_worker_released:true,original_delivery_revoked:false,manual_copy_preserves_context:false,revision_intent_sequence:0,revision_receipt_sequence:0,processing_worker_released:false,db_pending:0,cancel_pending:false});
+            i.active=Some(ActiveSession{personalization:cache.personalization.clone(),personalization_commit:None,onboarding_lesson:lesson,diagnostic_trace:self.diagnostics.begin(&id,generation,origin,intent,&config,&mode),caption_render_token:None,id:id.clone(),generation,phase:SessionPhase::Starting,prefs:prefs.clone(),original_config:config.clone(),config:config.clone(),processing_stage:None,mode:mode.clone(),dictionary:dictionary.clone(),started_at:now(),started_intent:intent,finished_intent:None,ended_at:None,capture_duration_ms:0,recording_limit_ms,recording_limit_remaining_ms:None,first_samples:false,provider_ready:false,level:0.0,caption_dirty_from:0,retry_sent_samples:0,captions:Vec::new(),error:None,stop:Arc::new(AtomicBool::new(false)),cancel:CancellationToken::new(),worker_released:true,source:None,output:None,recovery_candidate:None,pending:None,cache:None,cache_complete:false,cache_created:None,target:None,target_application:None,writing_scene:None,input_context_frozen:false,input_context:None,input_context_status:if prefs.app_writing.input_context_enabled {InputContextStatus::Pending}else{InputContextStatus::Disabled},target_capture_pending:false,input_context_capture_pending:false,target_capture_failure_reason:None,delivery_failure_reason:None,delivery:None,reason:CreationReason::NormalInitial,asr_attempt_id:None,delivery_permit:None,delivery_worker_released:true,original_delivery_revoked:false,manual_copy_preserves_context:false,revision_intent_sequence:0,revision_receipt_sequence:0,processing_worker_released:false,db_pending:0,cancel_pending:false});
             Ok((id,generation,config,prefs,mode,dictionary))
     }
     fn prepare_start_operation(self:&Arc<Self>,intent:Instant,origin:Origin)->Result<PreparedStart> {
@@ -519,6 +604,7 @@ impl AppHub {
                 else if context_target.is_some(){InputContextStatus::Pending}else{InputContextStatus::Unavailable};}
             context_target
         };
+        self.stop_context_changed.notify_waiters();
         self.publish_session();
         let Some(context_target)=context_target else{return;};
         let context=read_context(&context_target).ok().filter(|c|!c.is_empty())
@@ -663,7 +749,7 @@ impl AppHub {
         // A current choice need not queue behind transcript/history SQLite work.
         // Older personal revisions retain the established storage lookup path.
         if !self.db.owner_released()&&!self.quitting.load(Ordering::SeqCst) {
-            if let Some(mode)=self.db.snapshot().modes.into_iter().find(|m|m.id==id&&revision.is_none_or(|r|r==m.revision)) {
+            if let Some(mode)=self.db.shared_snapshot().modes.iter().find(|m|m.id==id&&revision.is_none_or(|r|r==m.revision)).cloned() {
                 return self.apply_session_mode(p,mode.into());
             }
         }
@@ -942,12 +1028,13 @@ impl AppHub {
             AsrProgress::Diagnostics(metadata)=>event_hub.diagnostics.asr(callback_trace.as_ref(),&metadata),
             progress=>event_hub.accept_asr_progress(&event_id,generation,&event_attempt,progress),
         });
-        let result=asr::run(config.clone(),secrets.asr,prefs.language.clone(),dictionary,attempt.clone(),audio_rx,cancel.clone(),callback).await;
+        let patches = |patch| self.accept_caption_patch(&id, generation, &attempt, patch);
+        let result=asr::run_with_updates(config.clone(),secrets.asr,prefs.language.clone(),dictionary,attempt.clone(),audio_rx,cancel.clone(),callback,Some(&patches)).await;
         if result.is_ok(){self.diagnostics.mark(trace.as_ref(),Stage::FinalAsrReceived);}
         // Any ASR early failure aborts capture; normal finish has already drained it.
         if result.is_err(){let i=self.inner.lock().unwrap();if let Some(s)=i.active.as_ref().filter(|s|s.id==id&&s.generation==generation){s.stop.store(true,Ordering::SeqCst);}}
         let capture=tokio::time::timeout(Duration::from_secs(5),done_rx).await;
-        let (summary,cache)=match capture {
+        let CaptureOutcome{summary,cache,send_failure}=match capture {
             Ok(Ok(Ok(v)))=>v,
             Ok(Ok(Err(e)))=>{self.fail(&id,generation,e,platform::audio::capture_resources_released());return;}
             _=>{self.fail(&id,generation,ApiError::new("capture_cleanup_failed","audio","采音资源尚未确认释放，请退出重开"),platform::audio::capture_resources_released());return;}
@@ -957,10 +1044,20 @@ impl AppHub {
         self.accept_capture_cache(&id,generation,&summary,cache,cache_created);
         self.schedule_audio_cache_expiry(id.clone(),cache_created);
         if let Some(error)=capture_failure(&summary){self.fail(&id,generation,error,true);return;}
-        let items=match result {Ok(v) if summary.complete=>v,Ok(_)=>{self.fail(&id,generation,ApiError::new("audio_incomplete","audio","采音未完整结束，可复制已有字幕"),true);return;},Err(e)=>{self.fail(&id,generation,e.into(),true);return;}};
+        if let Some(error)=send_failure {
+            // Preserve specific remote errors when a failing ASR closed the
+            // queue first. A local drain timeout explains audio_disconnected.
+            let failure=match result {
+                Err(remote) if remote.code!="audio_disconnected"=>remote.into(),
+                _=>error,
+            };
+            self.fail(&id,generation,failure,true);
+            return;
+        }
+        let items=match result {Ok(v) if summary.complete&&!summary.cancelled=>v,Ok(_)=>{self.fail(&id,generation,ApiError::new("audio_incomplete","audio","采音未完整结束，可复制已有字幕"),true);return;},Err(e)=>{self.fail(&id,generation,e.into(),true);return;}};
         if items.is_empty(){self.fail(&id,generation,ApiError::new("empty_recording","asr","未识别到有效语音"),true);return;}
         let source=SourceRevision{id:Uuid::new_v4().to_string(),session_id:id.clone(),asr_attempt_id:attempt,generation,provider:config.provider.clone(),model:config.asr_model.clone(),adapter_version:config.adapter_version.clone(),complete:true,items,created_at:now()};
-        self.diagnostics.lengths(trace.as_ref(),summary.duration_ms(),Some(source.text().chars().count()));
+        self.diagnostics.lengths(trace.as_ref(),summary.duration_ms(),Some(source.text_char_count()));
         if !self.valid_active(&id,generation){return;}
         if let Err(error)=self.checkpoint_async(&id,generation,source).await{self.fail(&id,generation,error,true);return;}
         self.finish_rewrite(id,generation,secrets.rewrite).await;
@@ -970,6 +1067,9 @@ impl AppHub {
         let guard=self.record_guard(id,generation);let mut i=self.inner.lock().unwrap();let s=i.active.as_mut().filter(|s|s.id==id&&s.generation==generation&&!s.cancel.is_cancelled()).ok_or_else(||ApiError::new("cancelled","session","口述已取消").for_session(id,generation))?;
         let end=s.ended_at.clone().unwrap_or_else(||chrono::Local::now().to_rfc3339());let local=chrono::DateTime::parse_from_rfc3339(&end).map_err(|_|ApiError::new("invalid_clock","session","本机结束时间无效").for_session(id,generation))?;
         let seed=SessionSeed{id:id.into(),generation,started_at:s.started_at.clone(),ended_at:end.clone(),capture_duration_ms:s.capture_duration_ms,end_local_date:local.format("%Y-%m-%d").to_string(),time_zone:local.offset().to_string(),storage_policy:if s.prefs.keep_history{StoragePolicy::History}else{StoragePolicy::MemoryOnly},mode_snapshot:s.mode.clone()};
+        // With an immutable complete source, only save/rewrite retries remain.
+        // Release raw audio now, keeping the original text-retention deadline.
+        s.cache=None;s.cache_complete=false;
         s.source=Some(source.clone());s.phase=SessionPhase::Rewriting;let pending_id=Uuid::new_v4().to_string();s.pending=Some((pending_id.clone(),PendingCommit::Source(seed.clone(),source)));s.db_pending+=1;
         Ok((seed,pending_id,guard))
     }
@@ -1000,7 +1100,7 @@ impl AppHub {
         self.finish_rewrite_with_recovery_policy(id,generation,move|config,mode,source,cancel,execution,context|async move{
             rewrite::rewrite_with_optional_context(&config,&secret,&mode,&source,&dictionary,cancel,execution,context.as_ref()).await
         },move|config,mode,source,cancel,execution,context|async move{
-            rewrite::automatic_recovery(&config,&recovery_secret,&mode,&source,&recovery_dictionary,cancel,execution,&context).await
+            rewrite::automatic_recovery(&config,&recovery_secret,&mode,&source,&recovery_dictionary,cancel,execution,context).await
         },None::<RewriteWaitPolicy>,|hub,id,generation| {
             let hub=Arc::clone(hub);let id=id.to_owned();
             tokio::task::spawn_blocking(move||hub.initial_delivery(&id,generation));
@@ -1041,9 +1141,34 @@ impl AppHub {
             Err(CloudError::new("rewrite_network","rewrite","synthetic recovery unavailable"))
         },policy,deliver).await;
     }
+    // Subscribe before checking the flags. Either the signal or the observed
+    // state covers completion between the native worker and our first poll.
+    async fn wait_for_stop_context(&self, id:&str, generation:u64, deadline:tokio::time::Instant) {
+        loop {
+            let changed = self.stop_context_changed.notified();
+            let cancel = {
+                let inner = self.inner.lock().unwrap();
+                let Some(s) = inner.active.as_ref().filter(|s| s.id==id && s.generation==generation)
+                    else { return; };
+                if !app_writing::accepts_stop_context(s) || s.input_context_frozen { return; }
+                let app = &s.prefs.app_writing;
+                let scene = app.enabled && s.mode.mode_id=="auto" && s.mode.rules.is_empty();
+                if !((s.input_context_capture_pending && app.input_context_enabled)
+                    || (s.target_capture_pending && (app.input_context_enabled || scene))) { return; }
+                s.cancel.clone()
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => return,
+                _ = changed => {}
+            }
+        }
+    }
+
     async fn finish_rewrite_with_recovery_policy<F,R>(self:&Arc<Self>,id:String,generation:u64,
         generate:impl FnOnce(ProviderConfig,ModeSnapshot,SourceRevision,CancellationToken,rewrite::execution::RewriteExecution,Option<WritingContext>)->F,
-        recover:impl FnOnce(ProviderConfig,ModeSnapshot,SourceRevision,CancellationToken,rewrite::execution::RewriteExecution,WritingContext)->R,
+        recover:impl FnOnce(ProviderConfig,ModeSnapshot,SourceRevision,CancellationToken,rewrite::execution::RewriteExecution,rewrite::RecoveryInput)->R,
         policy:impl Into<Option<RewriteWaitPolicy>>,deliver:impl FnOnce(&Arc<Self>,&str,u64))
         where F:std::future::Future<Output=std::result::Result<rewrite::RewriteResult,CloudError>>,
               R:std::future::Future<Output=std::result::Result<rewrite::RewriteResult,CloudError>> {
@@ -1054,14 +1179,7 @@ impl AppHub {
         // ASR finalization overlaps stop-time capture. Give it a bounded grace
         // inside the existing total rewrite deadline, never an extra budget.
         let context_deadline=(tokio::time::Instant::now()+Duration::from_millis(600)).min(rewrite_deadline);
-        loop {
-            let pending={let i=self.inner.lock().unwrap();i.active.as_ref().is_some_and(|s|s.id==id&&s.generation==generation
-                &&!s.cancel.is_cancelled()&&((s.input_context_capture_pending&&s.prefs.app_writing.input_context_enabled)
-                    || (s.target_capture_pending&&(s.prefs.app_writing.input_context_enabled
-                        || (s.prefs.app_writing.enabled&&s.mode.mode_id=="auto"&&s.mode.rules.is_empty())))))};
-            if !pending || tokio::time::Instant::now()>=context_deadline {break;}
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        self.wait_for_stop_context(&id,generation,context_deadline).await;
         // Freeze the scene before generation. A late target inspection may still
         // authorize delivery, but cannot change this draft's presentation policy.
         let (config,mode,source,cancel,reason,mut writing_context)={let mut i=self.inner.lock().unwrap();let Some(s)=i.active.as_mut().filter(|s|s.id==id&&s.generation==generation&&!s.cancel.is_cancelled())else{return;};
@@ -1135,10 +1253,21 @@ impl AppHub {
                 // Do not publish/paste a basic result while recovery is in flight.
                 // A new child and clock allow recovery after primary timeout.
                 rewrite_cancel.cancel();
-                {let mut inner=self.inner.lock().unwrap();if let Some(s)=inner.active.as_mut().filter(|s|s.id==id&&s.generation==generation){s.processing_stage=Some("recoveryGeneration");}}
-                self.publish_session();
-                let recovery_mode=mode.clone();
                 let recovery_context=rewrite_fallback::automatic_context(writing_context.as_ref());
+                // A context-free primary switches contracts at recovery, so its
+                // output must never be used as the draft for a different context.
+                let recovery_input = {
+                    let candidate = primary_draft.lock().unwrap();
+                    rewrite::RecoveryInput::for_attempt(recovery_context.clone(), &recovery_execution,
+                        &error, writing_context.as_ref().and(candidate.as_ref()))
+                };
+                {
+                    let mut inner=self.inner.lock().unwrap();
+                    if let Some(s)=inner.active.as_mut().filter(|s|s.id==id&&s.generation==generation&&!s.cancel.is_cancelled()) {
+                        s.processing_stage=Some(if recovery_input.resumes_review() {"recoveryReview"} else {"recoveryGeneration"});
+                    }
+                }
+                self.publish_session();
                 let wait=rewrite_fallback::automatic_wait(&source);
                 let deadline=tokio::time::Instant::now()+wait;
                 let recovery_draft=Arc::new(Mutex::new(None));
@@ -1151,7 +1280,7 @@ impl AppHub {
                 let recovered=tokio::select! {
                     biased;
                     _=cancel.cancelled()=>Err(CloudError::new("cancelled","rewrite","已取消整理")),
-                    result=tokio::time::timeout_at(deadline,recover(config,recovery_mode.clone(),source.clone(),recovery_cancel.clone(),execution,recovery_context.clone()))=>
+                    result=tokio::time::timeout_at(deadline,recover(config,mode.clone(),source.clone(),recovery_cancel.clone(),execution,recovery_input))=>
                         result.unwrap_or_else(|_|Err(CloudError::new("rewrite_timeout","rewrite","自动整理兜底等待已结束"))),
                 };
                 let recovered=if tokio::time::Instant::now()>=deadline && recovered.is_ok() {
@@ -1293,14 +1422,14 @@ impl AppHub {
         let retry_intent=Instant::now();
         let id=text(p,"sessionId")?.to_owned();
         let (config,generation)={let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
-            if s.id!=id||!s.view().can_retry_rewrite{return Err(ApiError::new("rewrite_unavailable","recovery","这条口述不能直接重试整理，请到记录中操作"));}
+            if s.id!=id||!s.can_retry_rewrite(){return Err(ApiError::new("rewrite_unavailable","recovery","这条口述不能直接重试整理，请到记录中操作"));}
             (self.retry_configuration(p,s)?,s.generation)};
         cloud::rewrite_endpoint(&config)?;
         let secret=credentials::read_for(&config,CredentialStage::Rewrite)?;
         {let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
-            if s.id!=id||s.generation!=generation||!s.view().can_retry_rewrite{return Err(ApiError::new("stale_session","recovery","整理请求已过期"));}
+            if s.id!=id||s.generation!=generation||!s.can_retry_rewrite(){return Err(ApiError::new("stale_session","recovery","整理请求已过期"));}
             s.cancel.cancel();
-            s.config=config;s.personalization=self.db.snapshot().personalization;s.cancel=CancellationToken::new();s.phase=SessionPhase::Rewriting;s.reason=CreationReason::Retry;s.original_delivery_revoked=true;s.error=None;s.processing_worker_released=false;s.caption_render_token=None;s.recovery_candidate=None;
+            s.config=config;s.personalization=self.db.shared_snapshot().personalization.clone();s.cancel=CancellationToken::new();s.phase=SessionPhase::Rewriting;s.reason=CreationReason::Retry;s.original_delivery_revoked=true;s.error=None;s.processing_worker_released=false;s.caption_render_token=None;s.recovery_candidate=None;
             s.diagnostic_trace=self.diagnostics.begin(&s.id,s.generation,Origin::RewriteRetry,retry_intent,&s.config,&s.mode);self.diagnostics.attempt(s.diagnostic_trace.as_ref(),s.asr_attempt_id.as_deref().unwrap_or(""));
         }
         let processing=self.processing_lease(&id,generation);
@@ -1310,20 +1439,25 @@ impl AppHub {
     pub async fn retry_asr(self:&Arc<Self>,p:&Value)->Result<Value> {
         let retry_intent=Instant::now();
         let (id,old_generation,config)={let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
-            if !s.view().can_retry_asr{return Err(ApiError::new("asr_retry_unavailable","recovery","完整音频缓存不可用，请重新口述"));}
+            if !s.can_retry_asr(){return Err(ApiError::new("asr_retry_unavailable","recovery","完整音频缓存不可用，请重新口述"));}
             if p.get("failedAttemptId").and_then(Value::as_str)!=s.asr_attempt_id.as_deref(){return Err(ApiError::new("stale_attempt","recovery","这次识别尝试已经变化"));}
             (s.id.clone(),s.generation,self.retry_configuration(p,s)?)};
         cloud::endpoints(&config)?;
         let secrets=credentials::read_session(&config)?;
-        let (generation,language,dictionary,cache,cancel,attempt)={let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
-            if s.id!=id||s.generation!=old_generation||!s.view().can_retry_asr||p.get("failedAttemptId").and_then(Value::as_str)!=s.asr_attempt_id.as_deref(){return Err(ApiError::new("stale_attempt","recovery","识别请求已过期"));}
-            s.config=config.clone();s.personalization=self.db.snapshot().personalization;s.generation+=1;s.cancel=CancellationToken::new();s.phase=SessionPhase::FinalizingAsr;s.reason=CreationReason::Retry;s.original_delivery_revoked=true;s.error=None;s.captions.clear();s.processing_worker_released=false;
+        let (generation,language,dictionary,cache,cancel,attempt,prior)={let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
+            if s.id!=id||s.generation!=old_generation||!s.can_retry_asr()||p.get("failedAttemptId").and_then(Value::as_str)!=s.asr_attempt_id.as_deref(){return Err(ApiError::new("stale_attempt","recovery","识别请求已过期"));}
+            s.config=config.clone();s.personalization=self.db.shared_snapshot().personalization.clone();s.generation+=1;s.cancel=CancellationToken::new();s.phase=SessionPhase::FinalizingAsr;s.reason=CreationReason::Retry;s.original_delivery_revoked=true;s.error=None;s.processing_worker_released=false;
+            let prior=std::mem::take(&mut s.captions);
+            s.caption_dirty_from=0;s.retry_sent_samples=0;
             let attempt=Uuid::new_v4().to_string();s.asr_attempt_id=Some(attempt.clone());
             s.caption_render_token=None;s.provider_ready=false;
             s.diagnostic_trace=self.diagnostics.begin(&s.id,s.generation,Origin::AsrRetry,retry_intent,&s.config,&s.mode);self.diagnostics.attempt(s.diagnostic_trace.as_ref(),&attempt);
-            let values=(s.generation,s.prefs.language.clone(),s.dictionary.clone(),s.cache.clone().unwrap(),s.cancel.clone(),attempt);
+            let values=(s.generation,s.prefs.language.clone(),s.dictionary.clone(),s.cache.clone().unwrap(),s.cancel.clone(),attempt,prior);
             i.guards.insert(id.clone(),Arc::new(CommitGuard::new(id.clone(),values.0)));values};
         let processing=self.processing_lease(&id,generation);
+        // Make cancellation available during the connection handshake too.
+        self.publish_session();
+        let total_samples=cache.len() as u64;
         let trace=self.trace(&id,generation);
         let (tx,rx)=mpsc::channel(5);let producer_cancel=cancel.child_token();let producer_stop=producer_cancel.clone();let producer_hub=Arc::clone(self);let producer_trace=trace.clone();
         let configured=Arc::new(AtomicBool::new(false));let configured_notify=Arc::new(Notify::new());
@@ -1335,16 +1469,27 @@ impl AppHub {
         let hub=Arc::clone(self);let event_id=id.clone();let event_attempt=attempt.clone();let callback_trace=trace.clone();
         let callback=Arc::new(move|progress:AsrProgress|match progress {
             AsrProgress::Configured=>{configured.store(true,Ordering::Release);configured_notify.notify_waiters();hub.accept_asr_progress(&event_id,generation,&event_attempt,AsrProgress::Configured);},
-            AsrProgress::Diagnostics(metadata)=>hub.diagnostics.asr(callback_trace.as_ref(),&metadata),
+            AsrProgress::Diagnostics(metadata)=>{
+                hub.diagnostics.asr(callback_trace.as_ref(),&metadata);
+                hub.accept_replay_write(&event_id,generation,&event_attempt,metadata.socket_written.real_samples,total_samples);
+            },
             progress=>hub.accept_asr_progress(&event_id,generation,&event_attempt,progress),
         });
-        let result=asr::run(config.clone(),secrets.asr,language,dictionary,attempt.clone(),rx,cancel,callback).await;
+        let patches = |patch| self.accept_caption_patch(&id, generation, &attempt, patch);
+        let result=asr::run_with_updates(config.clone(),secrets.asr,language,dictionary,attempt.clone(),rx,cancel,callback,Some(&patches)).await;
         if result.is_ok(){self.diagnostics.mark(trace.as_ref(),Stage::FinalAsrReceived);}producer_stop.cancel();let _=producer.await;
-        let rows=match result{Ok(v)=>v,Err(e)=>{self.fail(&id,generation,e.into(),true);drop(processing);return self.scoped_view(&id,generation);}};
-        if rows.is_empty(){self.fail(&id,generation,ApiError::new("empty_recording","asr","未识别到有效语音"),true);drop(processing);return self.scoped_view(&id,generation);}
+        let rows=match result{
+            Ok(v) if !v.is_empty()=>v,
+            failed=>{
+                let error=failed.err().map(ApiError::from).unwrap_or_else(||ApiError::new("empty_recording","asr","未识别到有效语音"));
+                self.fail_replay(&id,generation,&attempt,error,prior);
+                drop(processing);return self.scoped_view(&id,generation);
+            }
+        };
+        drop(prior);
         let source=SourceRevision{id:Uuid::new_v4().to_string(),session_id:id.clone(),asr_attempt_id:attempt,generation,provider:config.provider.clone(),model:config.asr_model.clone(),adapter_version:config.adapter_version.clone(),complete:true,items:rows,created_at:now()};
         let duration=self.inner.lock().unwrap().active.as_ref().filter(|s|s.id==id&&s.generation==generation).map(|s|s.capture_duration_ms).unwrap_or(0);
-        self.diagnostics.lengths(trace.as_ref(),duration,Some(source.text().chars().count()));
+        self.diagnostics.lengths(trace.as_ref(),duration,Some(source.text_char_count()));
         if let Err(error)=self.checkpoint_async(&id,generation,source).await{self.fail(&id,generation,error.clone(),true);return Err(error);}
         self.finish_rewrite(id.clone(),generation,secrets.rewrite).await;drop(processing);
         self.scoped_view(&id,generation)
@@ -1354,18 +1499,18 @@ impl AppHub {
     }
 }
 
-fn pump_audio(hub:&Arc<AppHub>,id:&str,generation:u64,device:Option<&str>,soft_voice_enabled:bool,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,stop:Arc<AtomicBool>)->Result<(CaptureSummary,Vec<i16>)> {
+fn pump_audio(hub:&Arc<AppHub>,id:&str,generation:u64,device:Option<&str>,soft_voice_enabled:bool,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,stop:Arc<AtomicBool>)->Result<CaptureOutcome> {
     if cancel.is_cancelled(){return Err(ApiError::new("cancelled","audio","采音开始前已取消"));}
     use platform::audio_conditioner::ConditioningMode;
     let profile=if soft_voice_enabled {ConditioningMode::SoftVoice} else {ConditioningMode::Bypass};
     let capture=CaptureHandle::start_with_conditioning(device,profile)?;
     pump_capture(hub,id,generation,tx,cancel,stop,capture)
 }
-fn pump_capture(hub:&Arc<AppHub>,id:&str,generation:u64,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,stop:Arc<AtomicBool>,mut capture:impl CaptureSource)->Result<(CaptureSummary,Vec<i16>)> {
+fn pump_capture(hub:&Arc<AppHub>,id:&str,generation:u64,tx:mpsc::Sender<AsrInput>,cancel:CancellationToken,stop:Arc<AtomicBool>,mut capture:impl CaptureSource)->Result<CaptureOutcome> {
     let trace=hub.trace(id,generation);let mut bridge_peak=0;let mut bridge=BridgeTelemetry::default();
     let limit_ms=hub.inner.lock().unwrap().active.as_ref().filter(|s|s.id==id&&s.generation==generation).map_or(RECORDING_LIMIT_MS,|s|s.recording_limit_ms);
     let mut frames=FrameLimit::new(limit_ms);
-    let mut cache=Vec::new();let mut stop_started=None;let mut network_closed=false;let mut pending_frame=None;
+    let mut cache=Vec::new();let mut stop_started=None;let mut send_failure=None;let mut pending_frame=None;
     loop {
         if cancel.is_cancelled(){capture.cancel();hub.diagnostics.mark(trace.as_ref(),Stage::CaptureCutoff);stop_started.get_or_insert(Instant::now());}
         else if stop.load(Ordering::SeqCst){capture.request_stop();hub.diagnostics.mark(trace.as_ref(),Stage::CaptureCutoff);stop_started.get_or_insert(Instant::now());}
@@ -1375,18 +1520,32 @@ fn pump_capture(hub:&Arc<AppHub>,id:&str,generation:u64,tx:mpsc::Sender<AsrInput
             AudioEvent::Level(level)=>{hub.accept_audio_level(id,generation,level);}
             AudioEvent::Error(_)=>{capture.request_stop();hub.diagnostics.mark(trace.as_ref(),Stage::CaptureCutoff);stop_started.get_or_insert(Instant::now());}
         }}
-        if let Some(frame)=pending_frame.take(){match enqueue_observed(&tx,frame,&hub.diagnostics,trace.as_ref(),&mut bridge){Ok(())=>{},Err(mpsc::error::TrySendError::Closed(_))=>{network_closed=true;capture.request_stop();stop_started.get_or_insert(Instant::now());},Err(mpsc::error::TrySendError::Full(frame))=>pending_frame=Some(frame)}}
-        while pending_frame.is_none(){let frame=match capture.frames().try_recv(){
-            Ok(frame)=>frame,
-            Err(crossbeam_channel::TryRecvError::Empty)=>break,
-            // Native owner completion is reliable even when the best-effort
-            // Level/Error event queue was full. Always collect its summary.
-            Err(crossbeam_channel::TryRecvError::Disconnected)=>{stop_started.get_or_insert(Instant::now());break;},
-        };
-            let Some(frame)=frames.take(frame)? else{continue;};
-            bridge.observed.add_frame(frame.pcm16.len().saturating_sub(frame.padding_samples),frame.padding_samples);hub.diagnostics.bridge(trace.as_ref(),&bridge);
-            if !cancel.is_cancelled(){let real=frame.pcm16.len().saturating_sub(frame.padding_samples);if cache.len()+real>50*1024*1024{capture.cancel();return Err(ApiError::new("cache_overflow","audio","音频缓存已达到上限"));}cache.extend_from_slice(&frame.pcm16[..real]);}
-            if !network_closed&&!cancel.is_cancelled(){match enqueue_observed(&tx,cloud_frame(frame),&hub.diagnostics,trace.as_ref(),&mut bridge){Ok(())=>{},Err(mpsc::error::TrySendError::Closed(_))=>{network_closed=true;capture.request_stop();stop_started.get_or_insert(Instant::now());},Err(mpsc::error::TrySendError::Full(frame))=>pending_frame=Some(frame)}}
+        loop {
+            // A blocked frame was already counted and cached on first read.
+            // Retry it first and never enqueue it after cancellation.
+            let input=if let Some(input)=pending_frame.take(){input}else{
+                let frame=match capture.frames().try_recv(){
+                    Ok(frame)=>frame,
+                    Err(crossbeam_channel::TryRecvError::Empty)=>break,
+                    // A full best-effort event queue can lose the terminal
+                    // notification. The frame owner still supplies a summary.
+                    Err(crossbeam_channel::TryRecvError::Disconnected)=>{
+                        stop_started.get_or_insert(Instant::now());break;
+                    }
+                };
+                let Some(frame)=frames.take(frame)? else{continue;};
+                observe_capture_frame(&frame,&mut cache,&capture,&cancel,&hub.diagnostics,trace.as_ref(),&mut bridge)?;
+                cloud_frame(frame)
+            };
+            if send_failure.is_some()||cancel.is_cancelled(){continue;}
+            match enqueue_observed(&tx,input,&hub.diagnostics,trace.as_ref(),&mut bridge){
+                Ok(())=>{},
+                Err(mpsc::error::TrySendError::Closed(_))=>{
+                    send_failure=Some(asr_queue_closed());
+                    capture.request_stop();stop_started.get_or_insert(Instant::now());
+                },
+                Err(mpsc::error::TrySendError::Full(frame))=>{pending_frame=Some(frame);break;},
+            }
         }
         let peak=tx.max_capacity()-tx.capacity()+usize::from(pending_frame.is_some());
         if peak>bridge_peak{bridge_peak=peak;hub.diagnostics.bridge_peak(trace.as_ref(),peak);}
@@ -1397,13 +1556,28 @@ fn pump_capture(hub:&Arc<AppHub>,id:&str,generation:u64,tx:mpsc::Sender<AsrInput
                     hub.diagnostics.capture(trace.as_ref(),summary.captured_samples,summary.input_sample_rate,summary.emitted_frames,summary.complete,summary.cancelled);
                     if let Some(metadata)=summary.conditioning.as_ref(){hub.diagnostics.conditioning(trace.as_ref(),metadata);}
                     let deadline=at+Duration::from_secs(5);
-                    if let Some(frame)=pending_frame.take(){if !network_closed&&!cancel.is_cancelled(){send_bounded(&tx,frame,&cancel,deadline,&hub.diagnostics,trace.as_ref(),&mut bridge)?;}}
-                    while let Ok(frame)=capture.frames().try_recv(){let Some(frame)=frames.take(frame)? else{continue;};let real=frame.pcm16.len().saturating_sub(frame.padding_samples);if !cancel.is_cancelled(){if cache.len()+real>50*1024*1024{return Err(ApiError::new("cache_overflow","audio","音频缓存已达到上限"));}cache.extend_from_slice(&frame.pcm16[..real]);}
-                        bridge.observed.add_frame(real,frame.padding_samples);hub.diagnostics.bridge(trace.as_ref(),&bridge);
-                        if !network_closed&&!cancel.is_cancelled(){send_bounded(&tx,cloud_frame(frame),&cancel,deadline,&hub.diagnostics,trace.as_ref(),&mut bridge)?;}}
+                    // Stop sending on the first transport fault, but always
+                    // drain, verify and collect the remaining native samples.
+                    let mut forward=|input,bridge:&mut BridgeTelemetry|{
+                        if send_failure.is_none()&&!cancel.is_cancelled(){
+                            send_failure=send_bounded(&tx,input,&cancel,deadline,&hub.diagnostics,trace.as_ref(),bridge).err();
+                        }
+                    };
+                    if let Some(frame)=pending_frame.take(){
+                        // Already validated and cached before the first try_send.
+                        forward(frame,&mut bridge);
+                    }
+                    while let Ok(frame)=capture.frames().try_recv(){
+                        let Some(frame)=frames.take(frame)? else{continue;};
+                        observe_capture_frame(&frame,&mut cache,&capture,&cancel,&hub.diagnostics,trace.as_ref(),&mut bridge)?;
+                        forward(cloud_frame(frame),&mut bridge);
+                    }
                     hub.finalize_capture_limit(id,generation,&summary,frames.limit_reached());
-                    if summary.complete&&!network_closed&&!cancel.is_cancelled(){frames.finish(summary.emitted_frames)?;send_bounded(&tx,AsrInput::Finish{next_sequence:frames.next},&cancel,deadline,&hub.diagnostics,trace.as_ref(),&mut bridge)?;}
-                    return Ok((summary,cache));
+                    if summary.complete&&!summary.cancelled&&!cancel.is_cancelled(){
+                        frames.finish(summary.emitted_frames)?;
+                        forward(AsrInput::Finish{next_sequence:frames.next},&mut bridge);
+                    }
+                    return Ok(CaptureOutcome{summary,cache,send_failure});
                 }
                 Err(platform::PlatformError::Timeout(_)) if at.elapsed()<Duration::from_secs(5)=>{},
                 Err(_)=>return Err(ApiError::new("capture_cleanup_failed","audio","采音资源未确认释放")),
@@ -1412,6 +1586,24 @@ fn pump_capture(hub:&Arc<AppHub>,id:&str,generation:u64,tx:mpsc::Sender<AsrInput
     }
 }
 
+fn observe_capture_frame(frame:&AudioFrame,cache:&mut Vec<i16>,capture:&impl CaptureSource,
+    cancel:&CancellationToken,diagnostics:&DiagnosticsRecorder,trace:Option<&TraceHandle>,bridge:&mut BridgeTelemetry)->Result<()> {
+    // FrameLimit already checked the padding and sequence.
+    let real=frame.pcm16.len()-frame.padding_samples;
+    bridge.observed.add_frame(real,frame.padding_samples);
+    diagnostics.bridge(trace,bridge);
+    if !cancel.is_cancelled(){
+        if cache.len()+real>50*1024*1024{
+            capture.cancel();
+            return Err(ApiError::new("cache_overflow","audio","音频缓存已达到上限"));
+        }
+        cache.extend_from_slice(&frame.pcm16[..real]);
+    }
+    Ok(())
+}
+fn asr_queue_closed()->ApiError {
+    ApiError::new("asr_closed","audio","语音连接已结束")
+}
 fn cloud_frame(frame:AudioFrame)->AsrInput {
     AsrInput::Frame{sequence:frame.sequence,pcm16:frame.pcm16,padding_samples:frame.padding_samples}
 }
@@ -1439,7 +1631,7 @@ fn send_bounded(tx:&mpsc::Sender<AsrInput>,mut input:AsrInput,cancel:&Cancellati
         if cancel.is_cancelled(){return Err(ApiError::new("cancelled","audio","口述已取消"));}
         match enqueue_observed(tx,input,diagnostics,trace,bridge){
             Ok(())=>return Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_))=>return Err(ApiError::new("asr_closed","audio","语音连接已结束")),
+            Err(mpsc::error::TrySendError::Closed(_))=>return Err(asr_queue_closed()),
             Err(mpsc::error::TrySendError::Full(value))=>input=value,
         }
         if Instant::now()>=deadline{return Err(ApiError::new("asr_send_timeout","audio","语音尾段未能及时发送；内容未完整"));}

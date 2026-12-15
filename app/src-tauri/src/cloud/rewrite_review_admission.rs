@@ -2,6 +2,7 @@
 //!
 //! The caller must first validate JSON, Mode, source coverage and block references.
 //! Compare global canonical fact sets after explicit spoken repairs. This deliberately
+//! checks adjacent measured ranges, thresholds and explicit payment roles. It
 //! does not reuse prefix/bigram scope matching, and cannot prove who owns a value,
 //! how often it occurs, or whether prose retains its meaning. Identified digit
 //! strings retain spelling and occurrence order. General count/scalar facts
@@ -22,12 +23,15 @@ fn reject(message: &'static str) -> CloudError {
 struct NumericEvidence {
     values: HashSet<String>,
     clocks: HashMap<(String, facts::ClockScope), usize>,
+    measures: facts::measures::Evidence,
 }
 
 fn numeric_set<'a>(texts: impl Iterator<Item = &'a str>) -> NumericEvidence {
     let mut result = NumericEvidence::default();
     for text in texts {
-        for fact in facts::extract(text) {
+        let extracted = facts::extract(text);
+        result.measures.observe(text, &extracted);
+        for fact in extracted {
             if let Some(scope) = facts::clock_scope(text, &fact) {
                 *result.clocks.entry((fact.key.clone(), scope)).or_default() += 1;
             }
@@ -187,6 +191,7 @@ pub(super) fn evidence(source: &SourceRevision, blocks: &[OutputBlock]) -> serde
             "numericRemoved": sorted(source_numbers.difference(output_numbers).cloned()),
             "numericAdded": sorted(output_numbers.difference(source_numbers).cloned()),
             "clockScopeChanged": source_facts.clocks != output_facts.clocks,
+            "measurementScopeChanged": !source_facts.measures.agrees(&output_facts.measures),
             "timeRemoved": sorted(source_kinds.difference(&output_kinds).copied().filter(|kind| matches!(kind, Kind::Time(_))).map(kind_label)),
             "timeAdded": sorted(output_kinds.difference(&source_kinds).copied().filter(|kind| matches!(kind, Kind::Time(_))).map(kind_label)),
             "missingQualifierKindsUnderSameKindRule": missing_kinds
@@ -233,6 +238,9 @@ pub(super) fn validate_with_email_omission(source: &SourceRevision, blocks: &[Ou
     }
     if source_numbers.clocks != output_numbers.clocks {
         return Err(reject("语义复核前发现钟点的时段、约略程度或前后限定变化"));
+    }
+    if !source_numbers.measures.agrees(&output_numbers.measures) {
+        return Err(reject("语义复核前发现数值范围、上下限或款项归属变化"));
     }
     if !preserves_digit_sequences(source, blocks, &spans) {
         return Err(reject("语义复核前发现明确数值或编号的数字序列发生变化"));

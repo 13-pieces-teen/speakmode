@@ -27,13 +27,13 @@ export const useDesktop=()=>desktop,useNavigationGuard=()=>navigation;
 export const focusInView=()=>{},errorMessage=value=>value.message??String(value);
 export const Button='button',IconButton='button',TextArea='textarea',TextField={Root:'input',Slot:'slot'};
 export const Dialog={Root:'dialog-root',Content:'dialog',Title:'h2',Description:'p',Close:'close'},AlertDialog={Root:'alert-root',Content:'alertdialog',Title:'h2',Description:'p',Cancel:'cancel',Action:'action'},DropdownMenu={Root:'menu-root',Trigger:'trigger',Content:'menu',Item:'menuitem',Separator:'hr'};
-export const CheckIcon='svg',Cross2Icon='svg',MagnifyingGlassIcon='svg',Pencil2Icon='svg',PlusIcon='svg',ReaderIcon='svg',ReloadIcon='svg',TrashIcon='svg',DotsHorizontalIcon='svg',ChevronDownIcon='svg';
+export const EmptyStateNote='empty-state-note',DownloadIcon='svg',CheckIcon='svg',Cross2Icon='svg',MagnifyingGlassIcon='svg',Pencil2Icon='svg',PlusIcon='svg',ReaderIcon='svg',ReloadIcon='svg',TrashIcon='svg',DotsHorizontalIcon='svg',ChevronDownIcon='svg';
 export const Fragment='fragment',element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
 `);
 const source=await readFile(root+'/app/src/pages/DictionaryPage.tsx','utf8');
 const imports=new Map([
  ['../dictionary',pathToFileURL(out+'/dictionary.mjs').href],
- ...['react','@radix-ui/themes','@radix-ui/react-icons','../services/DesktopProvider','../services/bridge','../components/NavigationGuard','../components/focusInView'].map(name=>[name,pathToFileURL(stubPath).href])
+ ...['react','@radix-ui/themes','@radix-ui/react-icons','../services/DesktopProvider','../services/bridge','../components/NavigationGuard','../components/focusInView','../components/EmptyStateNote'].map(name=>[name,pathToFileURL(stubPath).href])
 ]);
 const rewriteImports=context=>node=>ts.visitNode(node,function visit(current){
  if(ts.isImportDeclaration(current)&&ts.isStringLiteral(current.moduleSpecifier)){

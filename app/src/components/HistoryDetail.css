@@ -115,7 +115,6 @@
 
 .history-quick-actions { display:flex; gap:12px; margin-top:18px; }
 .history-more { margin-top:18px; color:var(--sm-muted); font-size:12px; }
-.history-more > summary,.session-recovery-more > summary { cursor:pointer; padding:8px 0; }
-.history-more > summary:focus-visible,.session-recovery-more > summary:focus-visible { outline:2px solid var(--accent-9); outline-offset:3px; border-radius:4px; }
+.history-more > summary { cursor:pointer; padding:8px 0; }
+.history-more > summary:focus-visible { outline:2px solid var(--accent-9); outline-offset:3px; border-radius:4px; }
 .history-more .history-tools { margin-top:8px; }
-.session-recovery-more { margin-top:12px; }

@@ -21,7 +21,12 @@ export function useDictations(){
    void desktop.refresh().catch(()=>{});return receipt;
   },
   undo:(record:Dictation)=>changed('revision.undo',{sessionId:record.id,expectedCurrentRevisionId:record.revision}),
-  remove:async(id:string)=>{await desktop.command('history.delete',{sessionId:id});await desktop.refresh();}
+  remove:async(id:string)=>{
+   await desktop.command('history.delete',{sessionId:id});
+   // The provider has already removed the body. Leave the detail immediately
+   // even if the subsequent device or list refresh is slow.
+   void desktop.refresh().catch(()=>{});
+  }
  };
 }
 

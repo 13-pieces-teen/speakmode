@@ -109,15 +109,15 @@
 /* The shortcut editor participates in the row grid; expanded content spans both columns. */
 .settings-shortcut-row .shortcut-editor { display: contents; }
 .shortcut-current { grid-column: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; min-width: 0; }
-.shortcut-change.rt-Button { width: 100%; min-width: 0; height: auto; min-height: 45px; display: flex; justify-content: space-between; align-items: center; padding: 5px 11px 5px 6px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 1px var(--sm-control-line); color: #8491a1; }
+.shortcut-change.rt-Button { width: 100%; min-width: 0; min-height: 45px; display: flex; justify-content: space-between; align-items: center; background: #fff; box-shadow: inset 0 0 0 1px var(--sm-control-line); color: #8491a1; }
 .shortcut-change.rt-Button:hover { box-shadow: inset 0 0 0 1px #bdcce0; background: #fafcfe; }
 .shortcut-change.rt-Button:disabled { opacity: .6; }
 .shortcut-value.rt-Kbd { max-width: calc(100% - 26px); height: auto; min-height: 32px; padding: 3px 10px; border-radius: 6px; font-size: 13px; line-height: 22px; box-shadow: inset 0 0 0 1px #e9edf2, 0 1px 1px #1c2d4312; background: #fff; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-.shortcut-reset.rt-Button { margin: 0; font-size: 12px; }
+.shortcut-reset.rt-Button { margin: 0; }
 .shortcut-panel { grid-column: 1/-1; min-width: 0; padding: 18px; margin: 2px 0 0; border: 1px solid #dce6f5; background: #f7faff; border-radius: 10px; }
 .shortcut-help, .shortcut-boundary, .shortcut-error, .shortcut-status { margin: 0; font-size: 12px; line-height: 1.8; }
 .shortcut-help, .shortcut-boundary { color: var(--sm-muted); }
-.shortcut-capture.rt-Button { display: flex; width: 100%; height: auto; min-height: 58px; margin: 13px 0 10px; padding: 12px; background: #fff; border: 1px dashed #8fb1e6; box-shadow: none; white-space: normal; }
+.shortcut-capture.rt-Button { display: flex; width: 100%; min-height: 58px; margin: 13px 0 10px; background: #fff; border: 1px dashed #8fb1e6; box-shadow: none; white-space: normal; }
 .shortcut-capture:focus-visible { outline-offset: 2px; }
 .shortcut-candidate.rt-Kbd { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .shortcut-error { color: #a33737; margin-top: 10px; }

@@ -25,7 +25,7 @@ _shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_shared)
 managed_preview, screenshot, write_new = _shared.managed_preview, _shared.screenshot, _shared.write_new
 RETAINED_ID, CURRENT_ID = "synthetic-retained", "synthetic-current"
-READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "personalization.get", "usage.today"}
+READS = {"state.snapshot", "audio.listDevices", "history.list", "history.get", "personalization.get", "usage.today", "update.status"}
 
 
 def live(session_id, generation, state="failed", *, released=True):
@@ -88,8 +88,13 @@ BRIDGE = r"""
    if(name==='state.snapshot')return copy(data.snapshot);
    if(name==='audio.listDevices')return [];
    if(name==='personalization.get')return {version:0,enabled:false,globalHabits:'',profiles:[]};
-   if(name==='usage.today')return copy(data.snapshot.usage);
+   if(name==='usage.today')return {...copy(data.snapshot.usage),date:new Date().toLocaleDateString('sv-SE')};
+   if(name==='update.status')return {currentVersion:'0.0.0-demo',state:'idle'};
    if(name==='history.list')return {items:[],total:0,nextCursor:null};
+   if(name==='app.ackMainResult'){
+    if(data.snapshot.mainResultRequest?.requestId===payload.requestId)publishSnapshot({mainResultRequest:null});
+    return null;
+   }
    if(name==='recovery.activate') {
     if(data.activateError)throw {code:'stale_recovery',message:'这条恢复已变化，请刷新后重试。'};
     const retained=entries().find(item=>item.session.sessionId===payload.sessionId);
@@ -121,7 +126,18 @@ BRIDGE = r"""
     if(payload.sessionId!==session.sessionId||payload.expectedGeneration!==session.generation||payload.failedAttemptId!==session.asrAttemptId)
      throw new Error('Synthetic stale retry identity');
     publishSnapshot({session:{...session,generation:session.generation+1,state:'finalizingAsr',workerReleased:false,
-     error:null,retryKind:null,canRetryAsr:false,canCopyRecovery:false}});return copy(data.snapshot.session);
+     error:null,retryKind:null,canRetryAsr:false,canCopyRecovery:false}});
+    if(data.retryOutput){
+     const {source}=data.retryOutput;
+     publishSnapshot({temporaryResult:data.retryOutput,session:{...data.snapshot.session,state:'ready',
+      sourceRevisionId:source.id,workerReleased:true,partial:'',errorCode:null}});
+    }
+    return copy(data.snapshot.session);
+   }
+   if(name==='result.copy'&&data.retryOutput){
+    const {session}=data.retryOutput;
+    if(payload.sessionId!==session.id||payload.expectedGeneration!==session.generation)throw new Error('Wrong copy target');
+    return {copied:true};
    }
    throw new Error('Blocked synthetic app command: '+name);
   }
@@ -224,7 +240,7 @@ def main():
                 assert before[0]["payload"]["sessionId"] == RETAINED_ID
                 assert before[0]["payload"]["expectedGeneration"] == 41
                 current_card(page).get_by_role("button", name="重试识别", exact=True).click()
-                expect(current_card(page)).to_contain_text("正在转成文字")
+                expect(current_card(page)).to_contain_text("正在完成识别")
                 calls = actions(page)
                 assert [row["name"] for row in calls] == ["recovery.activate", "asr.retry"], calls
                 assert calls[1]["payload"]["sessionId"] == RETAINED_ID
@@ -335,7 +351,7 @@ def main():
                 expect(current_card(page).get_by_role("button", name="重试识别", exact=True)).to_be_enabled()
                 expect(current_card(page).get_by_role("button", name="结束口述", exact=True)).to_have_count(0)
                 current_card(page).get_by_role("button", name="重试识别", exact=True).click()
-                expect(current_card(page)).to_contain_text("正在转成文字")
+                expect(current_card(page)).to_contain_text("正在完成识别")
                 request = actions(page)[-1]
                 assert request["name"] == "asr.retry" and request["payload"]["sessionId"] == RETAINED_ID and request["payload"]["expectedGeneration"] == 43, request
                 return {"resurrectedGeneration": 43, "lateGenerationsRejected": [41, 42], "explicitRetryRequest": request}
@@ -354,7 +370,7 @@ def main():
                 retained_card(page).get_by_role("button", name="打开恢复", exact=True).click()
                 expect(current_card(page).get_by_role("button", name="重试识别", exact=True)).to_be_enabled()
                 current_card(page).get_by_role("button", name="重试识别", exact=True).click()
-                expect(current_card(page)).to_contain_text("正在转成文字")
+                expect(current_card(page)).to_contain_text("正在完成识别")
                 calls = actions(page)
                 assert [row["name"] for row in calls] == ["recovery.activate", "recovery.activate", "asr.retry"], calls
                 assert [(row["payload"]["sessionId"], row["payload"]["expectedGeneration"]) for row in calls] == [
@@ -409,6 +425,112 @@ def main():
                 assert [row["name"] for row in actions(page)]==["recovery.activate"]
                 return {"immutableSourceGenerationRestored":True,"noAutomaticRewrite":True}
             run_case("11-source-restores-with-immutable-generation", source_reactivation)
+
+            def retry_completed(page):
+                page.get_by_role("button", name="历史记录", exact=True).click()
+                card = current_card(page)
+                card.get_by_role("button", name="重试识别", exact=True).click()
+                expect(card).to_contain_text("口述结果已恢复")
+                expect(card).to_contain_text("未自动输入")
+                assert [call["name"] for call in actions(page)] == ["asr.retry"]
+                page.get_by_role("button", name="首页", exact=True).click()
+                expect(card.get_by_role("button", name="复制成稿", exact=True)).to_be_enabled()
+                before = len(ledger(page))
+                card.get_by_role("button", name="复制成稿", exact=True).click()
+                expect(card).to_contain_text("成稿已复制")
+                assert not any(row["name"] in ("state.snapshot", "history.list", "audio.listDevices")
+                               for row in ledger(page)[before:]), ledger(page)[before:]
+                card.get_by_role("button", name="查看成稿", exact=True).click()
+                expect(page.locator(".history-detail")).to_contain_text("第二段保持不变")
+                card.get_by_role("button", name="收起提示", exact=True).click()
+                expect(card).to_have_count(0)
+                assert [call["name"] for call in actions(page)] == ["asr.retry", "result.copy"]
+                return {"memoryOnly": True, "explicitCopyCount": 1, "copyTriggersRefresh": False}
+
+            success = fixture(current_state="failed", retained=False)
+            success["snapshot"]["preferences"]["keepHistory"] = False
+            detail = _shared.fixture()["detail"]
+            detail["session"].update(id=CURRENT_ID, generation=43, storagePolicy="memoryOnly")
+            detail["source"].update(sessionId=CURRENT_ID, generation=43)
+            detail["output"].update(sessionId=CURRENT_ID, creationReason="retry")
+            success["retryOutput"] = detail
+            run_case("12-retry-keeps-temporary-result-actionable", retry_completed, success)
+
+            def focus_recovery(page):
+                card = current_card(page)
+                expect(card.get_by_role("button").first).to_have_text("重试识别")
+                config = card.get_by_role("combobox", name="重试使用的服务配置")
+                expect(config).to_have_value("original")
+                config.select_option("current")
+                for width in (430, 800, 1220):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                expect(config).to_have_value("current")
+                page.get_by_role("button", name="历史记录", exact=True).click()
+                search = page.get_by_role("searchbox", name="搜索口述记录")
+                search.fill("合成查询")
+                for index, (session_id, generation) in enumerate([("retired", 42), (CURRENT_ID, 41), (CURRENT_ID, 42)]):
+                    request = {"target": "recovery", "requestId": f"focus-{index}",
+                               "sessionId": session_id, "generation": generation}
+                    page.evaluate("mainResultRequest=>window.__speakmodeQA.publishSnapshot({mainResultRequest})", request)
+                    page.wait_for_function(
+                        "id=>window.__speakmodeQA.ledger.some(r=>r.name==='app.ackMainResult'&&r.payload.requestId===id)",
+                        arg=request["requestId"])
+                    expect(search).to_have_value("合成查询")
+                    expect(search if index < 2 else current_card(page)).to_be_focused()
+                assert [row["name"] for row in actions(page)] == ["app.ackMainResult"] * 3
+                return {"samePage": True, "staleRequestsIgnored": 2, "focusedLiveRecovery": True}
+
+            run_case("13-focus-current-recovery-without-leaving-page", focus_recovery, fixture(current_state="failed"))
+
+            def protect_editor(page):
+                page.get_by_role("button", name="场合", exact=True).click()
+                page.get_by_role("button", name="新建自定义场合", exact=True).click()
+                draft = page.locator("#personal-mode-name")
+                draft.fill("合成场合草稿")
+                card = current_card(page)
+                card.get_by_role("button", name="重试识别", exact=True).click()
+                expect(card).to_contain_text("口述结果已恢复")
+                card.get_by_role("button", name="查看成稿", exact=True).click()
+                page.get_by_role("button", name="继续编辑", exact=True).click()
+                expect(draft).to_have_value("合成场合草稿")
+                card.get_by_role("button", name="查看成稿", exact=True).click()
+                page.get_by_role("button", name="放弃修改并离开", exact=True).click()
+                expect(page.locator(".history-detail")).to_contain_text("第二段保持不变")
+                assert [row["name"] for row in actions(page)] == ["asr.retry"]
+                return {"draftProtected": True, "openedAfterExplicitDiscard": True}
+
+            run_case("14-recovered-result-respects-unsaved-mode", protect_editor, success)
+
+            def retry_progress(page):
+                card=current_card(page)
+                page.set_viewport_size({"width":430,"height":850})
+                progress=card.get_by_role("progressbar",name="录音发送进度")
+                expect(card).to_contain_text("正在连接识别服务")
+                expect(progress).to_have_attribute("value","0")
+                expect(card.get_by_role("button",name="取消本次口述")).to_be_enabled()
+                def send(ms):
+                    page.evaluate("""ms=>{
+                        const qa=window.__speakmodeQA,s=qa.data.snapshot.session;
+                        qa.publishSession({...s,providerReady:true,retryAudioProgress:{sentMs:ms,totalMs:32001}});
+                    }""",ms)
+                send(12000)
+                expect(card).to_contain_text("正在重试识别")
+                expect(progress).to_have_attribute("value","12000")
+                expect(card).to_contain_text("已发送 12 / 32.1 秒")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+                send(32000)
+                expect(card).to_contain_text("正在重试识别")
+                send(32001)
+                expect(card).to_contain_text("等待识别结果")
+                expect(progress).to_have_attribute("value","32001")
+                assert not actions(page)
+                return {"counts":"real samples written","automaticActions":0}
+
+            progress_data=fixture(current_state="finalizingAsr",released=False,retained=False)
+            progress_data["snapshot"]["session"].update({"providerReady":False,
+                "retryAudioProgress":{"sentMs":0,"totalMs":32001}})
+            run_case("15-retry-progress-and-tail",retry_progress,progress_data)
 
             if args.cases and set(args.cases) - {row["name"] for row in rows}:
                 raise ValueError("Unknown case selection: " + ", ".join(sorted(set(args.cases) - {row["name"] for row in rows})))

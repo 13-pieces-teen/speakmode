@@ -85,6 +85,7 @@ BRIDGE = r"""
    if(command!=='app_command')throw new Error('Blocked unexpected synthetic IPC: '+command);
    const {name,payload}=args.request;ledger.push({name,payload:copy(payload)});
    if(name==='state.snapshot')return copy(fixture.snapshot);
+   if(name==='update.status')return {currentVersion:'0.0.0-demo',state:'idle'};
    if(name==='audio.listDevices')return [];
    if(name==='history.list')return {items:[summary()],total:1,nextCursor:null};
    if(name==='history.get') {if(payload.sessionId!==fixture.detail.session.id)throw new Error('Unknown synthetic history ID');return copy(fixture.detail);}

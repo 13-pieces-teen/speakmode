@@ -92,10 +92,10 @@ impl Store {
     pub fn personalization_events(&self,since:Option<&str>)->StoreResult<Vec<PersonalizationEvent>> {
         let threshold=since.map(|since|chrono::DateTime::parse_from_rfc3339(since).map_err(|_|invalid("personalization_event_time"))).transpose()?;
         let mut statement=self.connection.prepare("SELECT data FROM personalization_events ORDER BY created_at,task_id")?;
-        let serialized=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut events=Vec::with_capacity(serialized.len());
-        for data in serialized {
-            let event:PersonalizationEvent=decode(data)?;event.validate().map_err(invalid)?;
+        let mut rows = statement.query([])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            let event:PersonalizationEvent=decode(row.get(0)?)?;event.validate().map_err(invalid)?;
             if threshold.as_ref().is_none_or(|threshold|chrono::DateTime::parse_from_rfc3339(&event.created_at).is_ok_and(|time|time>=*threshold)) {events.push(event);}
         }
         Ok(events)
@@ -106,8 +106,12 @@ impl Store {
         event.feedback=Some(feedback);self.record_personalization_event(event)
     }
     fn restore_personalization_reference(&self,output:&mut OutputRevision)->StoreResult<()> {
-        let Some(marker)=output.writing_receipt.as_ref().and_then(|receipt|receipt.personalization.as_ref()) else{return Ok(());};
+        if output.writing_receipt.as_ref().is_none_or(|receipt|receipt.personalization.is_none()) {return Ok(());}
         let data:Option<String>=self.connection.query_row("SELECT data FROM personalization_references WHERE output_id=?1",[&output.id],|row|row.get(0)).optional()?;
+        Self::apply_personalization_reference(output, data)
+    }
+    fn apply_personalization_reference(output: &mut OutputRevision, data: Option<String>) -> StoreResult<()> {
+        let Some(marker)=output.writing_receipt.as_ref().and_then(|receipt|receipt.personalization.as_ref()) else{return Ok(());};
         let snapshot=if let Some(data)=data {
             let snapshot:EffectivePersonalization=decode(data)?;snapshot.validate().map_err(invalid)?;
             if snapshot.version!=marker.version || snapshot.profile_id!=marker.profile_id || snapshot.scene!=marker.scene {return Err(invalid("personalization_reference_identity"));}

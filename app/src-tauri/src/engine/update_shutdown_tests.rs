@@ -22,7 +22,7 @@ fn update_refuses_capture_processing_delivery_and_recoverable_content_without_ca
         {let mut inner=h.inner.lock().unwrap();let s=inner.active.as_mut().unwrap();match content {
             0=>s.source=Some(source("recovery")),
             1=>s.captions.push(CaptionItem{id:"partial".into(),text:"已有识别文字".into(),revision:1,is_final:false,capture_order:0}),
-            2=>{s.cache=Some(vec![1;1600]);s.cache_complete=true;s.cache_created=Some(Instant::now());},
+            2=>{s.cache=Some(Arc::new(vec![1;1600]));s.cache_complete=true;s.cache_created=Some(Instant::now());},
             3=>s.pending=Some(("pending-source".into(),PendingCommit::Source(SessionSeed{id:"recovery".into(),generation:7,
                 started_at:s.started_at.clone(),ended_at:s.ended_at.clone().unwrap(),capture_duration_ms:12_000,
                 end_local_date:"2026-10-04".into(),time_zone:"+08:00".into(),storage_policy:StoragePolicy::History,mode_snapshot:s.mode.clone()},source("recovery")))),

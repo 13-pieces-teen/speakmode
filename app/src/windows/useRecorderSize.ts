@@ -32,7 +32,8 @@ export function useRecorderSize(assembly:RefObject<HTMLElement|null>,menuElement
    if(!active||!assembly.current)return;
    const surface=assembly.current.parentElement;if(!surface)return;
    const style=getComputedStyle(surface),padding=parseFloat(style.paddingTop)+parseFloat(style.paddingBottom);
-   const baseHeight=assembly.current.getBoundingClientRect().height+padding;
+   const bounds=assembly.current.getBoundingClientRect();
+   const baseHeight=bounds.height+padding;
    // Reserve the menu above the toolbar, including captions/errors below it. Only
    // the options list scrolls, and measuring layout height ignores the enter transform.
    let menuHeight=0;
@@ -59,13 +60,18 @@ export function useRecorderSize(assembly:RefObject<HTMLElement|null>,menuElement
      &&bounds.top>=0&&bounds.left>=-1&&bounds.right<=window.innerWidth+1
      &&!!toolbar&&bounds.bottom<=toolbar.top+1;
     menuElement.dataset.sizeReady=String(ready);
-    setReadyFor(ready?menuElement:null);
+    // In reduced motion, descendants may still inherit hidden visibility for
+    // one frame after the popover itself is visible. Focus the actual choice
+    // only when the browser will accept focus.
+    const choice=menuElement.querySelector('button[aria-checked="true"]')??menuElement;
+    const focusable=ready&&getComputedStyle(choice).visibility==='visible';
+    setReadyFor(focusable?menuElement:null);
     // Cover a position mutation that happened before the observer attached.
     // This short, bounded settle pass ends as soon as the menu is positioned.
-    if(ready)settlingFrames=0;
+    if(focusable)settlingFrames=0;
     else if(window.innerHeight+1>=Math.ceil(baseHeight+menuHeight+10-.01)&&settlingFrames++<12)schedule();
    }
-   const width=assembly.current.getBoundingClientRect().width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
+   const width=bounds.width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
    desired.current={width:Math.ceil(width),height:Math.min(420,Math.max(68,Math.ceil(baseHeight+(menuHeight?menuHeight+10:0)-.01))),menuOpen};
    void sendLatest();
   }

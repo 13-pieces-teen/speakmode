@@ -52,6 +52,21 @@ async fn in_flight_cancellation_discards_the_late_completed_transcript() {
     request.await.unwrap();token.cancel();assert_eq!(job.await.unwrap().unwrap_err().code,"cancelled");server.await.unwrap();
 }
 #[tokio::test]
+async fn cancellation_while_publishing_the_final_caption_prevents_a_batch_source() {
+    let (url, _, peer) = server("200 OK", valid(), Duration::ZERO).await;
+    let token = CancellationToken::new();
+    let on_caption = token.clone();
+    let result = run_at(config(), "key".into(), "auto".into(), DictionarySnapshot::default(),
+        "a".into(), inputs(true).await, token, Arc::new(move |progress| {
+            if let AsrProgress::Caption(items) = progress {
+                assert!(items[0].is_final);
+                on_caption.cancel();
+            }
+        }), url, Duration::from_secs(2)).await;
+    assert_eq!(result.unwrap_err().code, "cancelled");
+    peer.await.unwrap();
+}
+#[tokio::test]
 async fn declared_and_chunked_oversized_responses_are_rejected() {
     for chunked in [false,true] {
         let (url,_,server)=server_with("200 OK",json!({"private":"x".repeat(MAX_RESPONSE+1)}),Duration::ZERO,"",chunked).await;
@@ -107,9 +122,41 @@ fn incomplete_refused_empty_or_nontext_responses_are_not_final_sources() {
 }
 #[test]
 fn google_product_limit_leaves_room_for_inline_encoding_and_request_overhead() {
-    let body=request_body(&config(),"auto",&DictionarySnapshot::default(),&vec![0;420*16000]).unwrap();
-    assert!(serde_json::to_vec(&body).unwrap().len()<MAX_REQUEST);
-    assert_eq!(request_body(&config(),"auto",&DictionarySnapshot::default(),&vec![0;420*16000+1]).unwrap_err().code,"audio_frame_limit");
+    let pcm = |samples: usize| {
+        let mut wav = wav_buffer();
+        wav.resize(WAV_HEADER_LEN + samples * 2, 0);
+        wav
+    };
+    let body=request_body(&config(),"auto",&DictionarySnapshot::default(),pcm(420*16000)).unwrap();
+    assert!(body.len()<MAX_REQUEST);
+    assert_eq!(request_body(&config(),"auto",&DictionarySnapshot::default(),pcm(420*16000+1)).unwrap_err().code,"audio_frame_limit");
+    assert_eq!(request_body(&config(),"auto",&DictionarySnapshot::default(),wav_buffer()).unwrap_err().code,"empty_audio");
+}
+
+#[test]
+fn inline_wav_keeps_byte_lengths_vocabulary_and_base64_chunk_boundaries() {
+    let mut store=crate::core::Store::in_memory().unwrap();
+    let dictionary=store.import_dictionary(vec!["例句".into(),"SpeakMode".into()],1).unwrap();
+    for samples in [1, 2, 3, 1600, 1601] {
+        let mut wav = wav_buffer();
+        let pcm = (0..samples).flat_map(|n| (n as i16 - 17).to_le_bytes()).collect::<Vec<_>>();
+        wav.extend_from_slice(&pcm);
+        let body = request_body(&config(), "zh", &dictionary, wav).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        let audio = &json["input"][0];
+        assert_eq!(audio["type"], "audio");
+        assert_eq!(audio["mime_type"], "audio/wav");
+        assert_eq!(json["model"], config().asr_model);
+        assert_eq!(json["stream"], false);
+        let transcription = &json["generation_config"]["transcription_config"];
+        assert_eq!(transcription["language_codes"], json!(["zh-CN"]));
+        let terms = dictionary.entries.iter().map(|e| e.term.as_str()).collect::<Vec<_>>();
+        assert_eq!(transcription["custom_vocabulary"], json!(terms));
+        let decoded = STANDARD.decode(audio["data"].as_str().unwrap()).unwrap();
+        assert_eq!(&decoded[4..8], &((36 + pcm.len()) as u32).to_le_bytes());
+        assert_eq!(&decoded[40..44], &(pcm.len() as u32).to_le_bytes());
+        assert_eq!(&decoded[44..], pcm);
+    }
 }
 
 #[tokio::test]

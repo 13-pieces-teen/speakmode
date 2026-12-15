@@ -5,7 +5,7 @@ use super::*;
 async fn dismiss_keeps_recovery_and_rejects_active_or_stale_sessions() {
     let h=hub();install(&h,"recovery",SessionPhase::Incomplete,true);
     {let mut i=h.inner.lock().unwrap();let s=i.active.as_mut().unwrap();
-        s.cache=Some(vec![9;1600]);s.cache_complete=true;s.cache_created=Some(Instant::now());
+        s.cache=Some(Arc::new(vec![9;1600]));s.cache_complete=true;s.cache_created=Some(Instant::now());
         s.captions=vec![CaptionItem{id:"part".into(),text:"已有文字".into(),revision:1,is_final:false,capture_order:0}];}
     let hides=Arc::new(std::sync::atomic::AtomicUsize::new(0));let count=hides.clone();let weak=Arc::downgrade(&h);
     h.set_recorder_dismiss_control(Arc::new(move|id,generation|{

@@ -201,6 +201,7 @@ fn uses_fluent_contract(config: &ProviderConfig, mode: &ModeSnapshot) -> bool {
     config.rewrite_provider == "aliyun" && config.rewrite_model == "qwen3.8-flash" && config.region.as_deref() == Some("beijing")
         && mode.base_mode == BaseMode::Auto && mode.rules.trim().is_empty()
 }
+#[cfg(test)]
 fn uses_automatic_contract(config: &ProviderConfig, mode: &ModeSnapshot) -> bool {
     AUTOMATIC_PROTOCOL_PROMOTED && config.rewrite_provider == "aliyun" && config.rewrite_model == "qwen3.8-flash"
         && config.region.as_deref() == Some("beijing")
@@ -440,7 +441,7 @@ pub fn uses_guarded_long(source: &SourceRevision) -> bool {
 }
 
 pub fn initial_wait_ms(source: &SourceRevision) -> u64 {
-    match source.text().chars().count() { 0..=800 => 20000, 801..=3000 => 30000, _ => 60000 }
+    match source.text_char_count() { 0..=800 => 20000, 801..=3000 => 30000, _ => 60000 }
 }
 
 /// Generation plus independent full review need two nominal request windows.
@@ -620,15 +621,49 @@ pub(crate) async fn rewrite_with_optional_context(config:&ProviderConfig,secret:
     }
 }
 
-/// Bounded same-contract recovery retains the caller's frozen mode/context and
-/// uses the complete generation/review pipeline. It grants no delivery authority.
+/// Owned only by the coordinator of a single live rewrite. Never serialized or
+/// populated from history, a previous session, or a user-supplied candidate.
+pub(crate) struct RecoveryInput {
+    pub context: crate::core::writing_context::WritingContext,
+    draft: Option<RewriteResult>,
+}
+
+impl RecoveryInput {
+    pub(crate) fn for_attempt(
+        context: crate::core::writing_context::WritingContext,
+        attempt: &RewriteExecution,
+        error: &CloudError,
+        candidate: Option<&ManualCandidate>,
+    ) -> Self {
+        let draft = candidate.filter(|candidate| {
+            candidate.review_issues == [ManualReviewIssue::ReviewUnavailable]
+                && error.stage == "rewrite"
+                && matches!(error.code.as_str(), "rewrite_network" | "rewrite_service_error" | "rewrite_timeout")
+                && attempt.review_interrupted()
+        }).map(|candidate| candidate.draft.clone());
+        Self { context, draft }
+    }
+
+    pub(crate) fn resumes_review(&self) -> bool { self.draft.is_some() }
+}
+
 pub(crate) async fn automatic_recovery(config:&ProviderConfig,secret:&str,mode:&ModeSnapshot,source:&SourceRevision,
     dictionary:&DictionarySnapshot,cancel:CancellationToken,execution:RewriteExecution,
-    context:&crate::core::writing_context::WritingContext)->Result<RewriteResult,CloudError> {
+    input:RecoveryInput)->Result<RewriteResult,CloudError> {
+    execution.checkpoint(&cancel)?;
+    let endpoint=rewrite_endpoint(config)?;
+    automatic_recovery_with_client(shared_client()?,config,secret,mode,source,dictionary,cancel,&endpoint,execution,input).await
+}
+
+pub(crate) async fn automatic_recovery_with_client(client:&reqwest::Client,config:&ProviderConfig,secret:&str,
+    mode:&ModeSnapshot,source:&SourceRevision,dictionary:&DictionarySnapshot,cancel:CancellationToken,
+    endpoint:&str,execution:RewriteExecution,input:RecoveryInput)->Result<RewriteResult,CloudError> {
     execution.checkpoint(&cancel)?;
     validate_automatic_capacity(source)?;
-    let endpoint=rewrite_endpoint(config)?;
-    minimum_pipeline::run_until_with_writing_context(shared_client()?,config,secret,mode,source,dictionary,cancel,&endpoint,execution,context).await
+    if let Some(draft) = input.draft {
+        return minimum_pipeline::resume_review(client,config,secret,mode,source,cancel,endpoint,execution,&input.context,draft).await;
+    }
+    minimum_pipeline::run_until_with_writing_context(client,config,secret,mode,source,dictionary,cancel,endpoint,execution,&input.context).await
 }
 
 /// Caller freezes context with the stop-time target. No capture, persistence or

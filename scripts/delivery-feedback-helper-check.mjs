@@ -19,8 +19,10 @@ await test('Processing stages explain recognition, editing and review while keep
  for(const [processingStage,label] of [['generation','正在整理'],['review','正在核对内容'],['repair','正在修整表达'],['finalReview','正在核对成稿'],['recoveryGeneration','正在重新整理']]){
   const view=recorderPresentation({...session('rewriting'),processingStage,canCopyRecovery:true});
   assert.equal(view.label,label);assert.equal(view.primary,'copyRecovery');assert.equal(view.showResult,true);assert.equal(view.close,'cancel');
+  assert.match(view.message,/复制后.*不会自动输入.*继续/);
  }
  assert.equal(recorderPresentation(session('finalizingAsr')).label,'正在完成识别');
+ assert.equal(recorderPresentation({...session('delivering'),canCopyRecovery:true}).primary,null);
  const capped=recorderPresentation({...session('ready'),recordingLimitRemainingMs:0});assert.equal(capped.primary,'openResult');assert.match(capped.message,/时长上限/);
 });
 await test('Ready without receipt is not reported as pasted or failed',()=>{
@@ -124,8 +126,19 @@ export const setDesktop=value=>{desktop=value;};
 export const useDesktop=()=>desktop;
 export const useCallback=callback=>callback;
 export const useEffect=()=>{};
-export const useRef=current=>({current});
-export const useState=initial=>[typeof initial==='function'?initial():initial,()=>{}];
+let frame;
+export const keepState=component=>{
+ const slots=[];
+ return props=>{frame={slots,index:0};try{return component(props);}finally{frame=null;}};
+};
+export const useRef=current=>frame?(frame.slots[frame.index++]??={current}):{current};
+export const useState=initial=>{
+ const init=()=>typeof initial==='function'?initial():initial;
+ if(!frame)return [init(),()=>{}];
+ const slots=frame.slots,index=frame.index++;
+ if(!(index in slots))slots[index]=init();
+ return [slots[index],value=>{slots[index]=typeof value==='function'?value(slots[index]):value;}];
+};
 export const useModes=()=>({label:value=>value,modes:[]});
 export const useRecorderSize=()=>({error:'',menuReady:true});
 export const errorMessage=error=>String(error);
@@ -154,7 +167,7 @@ const replaceImports=context=>node=>ts.visitNode(node,function visit(current){
 const recorderOutput=ts.transpileModule(recorderSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React,jsxFactory:'element',jsxFragmentFactory:'fragment'},transformers:{before:[replaceImports]}}).outputText;
 await writeFile(out+'/recorder-check.mjs',`import {element,fragment} from ${JSON.stringify(pathToFileURL(stubsPath).href)};\n`+recorderOutput);
 const {RecorderWindow}=await import(pathToFileURL(out+'/recorder-check.mjs'));
-const {setDesktop}=await import(pathToFileURL(stubsPath));
+const {setDesktop,keepState}=await import(pathToFileURL(stubsPath));
 const copyButtons=(tree)=>{
  const found=[];
  const visit=node=>{if(Array.isArray(node))return node.forEach(visit);if(!node||typeof node!=='object')return;if(node.type==='button'&&['复制文字','复制已有文字'].includes(node.props.children))found.push(node);visit(node.props?.children);};
@@ -235,9 +248,10 @@ await test('Pending cloud retry does not block an independent explicit source co
  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls.map(call=>call.name),['rewrite.retry']);
  nodes(tree,node=>node.type==='button'&&node.props.children==='复制已有文字')[0].props.onClick();
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(calls.map(call=>call.name),['rewrite.retry','recoverable.copy','state.snapshot']);
+ assert.deepEqual(calls.map(call=>call.name),['rewrite.retry','recoverable.copy']);
  assert.equal(calls[1].payload.sessionId,'synthetic-result');assert.equal(calls[1].payload.expectedGeneration,1);
  release();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls.map(call=>call.name),['rewrite.retry','recoverable.copy','state.snapshot']);
 });
 await test('Main window stays quiet after normal delivery without clearing results, navigating, or retrying',()=>{
  for(const state of [undefined,'prepared','dispatched','unconfirmed','confirmed']){
@@ -258,9 +272,60 @@ await test('Failed or partial delivery retains explicit copy and history actions
   const view=nodes(tree,node=>node.type==='button'&&node.props.children==='查看成稿');
   assert.equal(copy.length,1);assert.equal(view.length,1);
   copy[0].props.onClick();await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls.map(call=>call.name),['result.copy','state.snapshot']);
+  assert.deepEqual(calls.map(call=>call.name),['result.copy']);
   assert.deepEqual(opened,[]);
   view[0].props.onClick();assert.deepEqual(opened,['synthetic-result']);
+ }
+});
+await test('A scoped successful retry or source adoption leaves explicit copy, view and dismiss actions only',async()=>{
+ for(const kind of ['retry','source']){
+  const component=keepState(SessionRecovery),calls=[],opened=[];let dismissed=false;
+  setDesktop({session:session('ready'),recoveredResult:kind,
+   dismissRecoveredResult:()=>{dismissed=true;},
+   command:async(name,payload)=>{calls.push({name,payload});return {copied:true};},
+   refresh:async()=>calls.push({name:'state.snapshot'})});
+  const render=()=>component({onOpen:id=>opened.push(id)});
+  const button=(tree,label)=>nodes(tree,node=>node.type==='button'&&node.props.children===label)[0];
+  const tree=render();assert.deepEqual(calls,[]);assert.deepEqual(opened,[]);
+  const noun=kind==='source'?'识别稿':'成稿';
+  button(tree,'复制'+noun).props.onClick();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls.map(c=>c.name),['result.copy']);
+  assert.equal(calls[0].payload.sessionId,'synthetic-result');
+  assert.equal(calls[0].payload.expectedGeneration,1);
+  const updated=render();
+  assert(nodes(updated,node=>node.type==='p'&&/已复制/.test(node.props.children)).length);
+  button(updated,'查看'+noun).props.onClick();assert.deepEqual(opened,['synthetic-result']);
+  button(updated,'收起提示').props.onClick();assert(dismissed);
+  assert.equal(calls.length,1);
+ }
+});
+await test('An early copy receipt never labels a later output copied, including a delayed source reply',async()=>{
+ for(const delayed of [false,true]){
+  const component=keepState(RecorderWindow),calls=[];let complete;
+  const pending=new Promise(resolve=>{complete=resolve;});
+  const render=live=>{
+   setDesktop({available:true,error:'',session:live,command:async name=>{calls.push(name);return name==='recoverable.copy'?pending:{copied:true};}});
+   return component();
+  };
+  const original={...session('rewriting'),canCopyRecovery:true,sourceRevisionId:'s1'};
+  const final={...session('ready','failed'),sourceRevisionId:'s1'};
+  copyButtons(render(original))[0].props.onClick();
+  if(delayed)render(final);
+  complete({copied:true,automaticDeliveryRevoked:true});await new Promise(resolve=>setImmediate(resolve));
+  if(!delayed)assert.equal(nodes(render(original),node=>node.props.className==='recorder-copy-notice').length,1);
+  const result=render(final);
+  assert.equal(nodes(result,node=>node.props.className==='recorder-copy-notice').length,0);
+  const copy=copyButtons(result)[0];assert.equal(copy.props.children,'复制文字');
+  copy.props.onClick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nodes(render(final),node=>node.type==='button'&&node.props.children==='已复制').length,1);
+  assert.deepEqual(calls,['recoverable.copy','result.copy']);
+ }
+});
+await test('Pending cancellation never offers a second cancel, recovery action or competing copy',()=>{
+ for(const phase of ['recording','failed','incomplete','rewriting']){
+  const {tree,calls}=renderRecovery({...session(phase),cancelPending:true,canRetryRewrite:true,canCopyRecovery:true});
+  assert(tree);assert.equal(nodes(tree,node=>node.type==='button').length,0);
+  assert.deepEqual(calls,[]);
  }
 });
 await test('Failed final rewrite exposes one retry outside collapsed recovery details and sends only the scoped rewrite command',async()=>{
@@ -335,6 +400,19 @@ await test('Dismiss and current result actions carry identity and never retry in
  calls.length=0;tree=RecorderWindow();
  nodes(tree,node=>node.type==='button'&&node.props.children==='查看结果')[0].props.onClick();await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(calls,[{name:'app.showMain',payload:{sessionId:'synthetic-result',expectedGeneration:1,currentResult:true}}]);
+});
+await test('Failed and incomplete dictations offer a single scoped recovery link, with or without text',async()=>{
+ for(const state of ['failed','incomplete'])for(const canCopyRecovery of [true,false]){
+  const calls=[];
+  setDesktop({available:true,error:'',session:{...session(state),canCopyRecovery},command:async(name,payload)=>calls.push({name,payload})});
+  const tree=RecorderWindow();
+  const links=nodes(tree,node=>node.type==='button'&&node.props.children==='查看恢复');
+  assert.equal(links.length,1);
+  assert.equal(nodes(tree,node=>node.type==='button'&&node.props.children==='查看结果').length,0);
+  assert.equal(copyButtons(tree).length,Number(canCopyRecovery));
+  links[0].props.onClick();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[{name:'app.showMain',payload:{sessionId:'synthetic-result',expectedGeneration:1,currentResult:true}}]);
+ }
 });
 await test('Partial input and receipt persistence errors retain a copy action, without automatic re-paste',()=>{
  for(const extra of [{deliveryFailureReason:'partialInputUnconfirmed'},{error:'输入回执未保存'}]){

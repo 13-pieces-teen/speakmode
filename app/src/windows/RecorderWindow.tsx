@@ -16,17 +16,19 @@ export function RecorderWindow(){
  const identityRef=useRef(identity);identityRef.current=identity;
  const operation=useRef(0),pendingOwner=useRef<string|null>(null);
  const [menu,setMenu]=useState(false),[localError,setLocalError]=useState<{identity:string;message:string}|null>(null);
- const [busyIdentity,setBusyIdentity]=useState<string|null>(null),[copiedIdentity,setCopiedIdentity]=useState<string|null>(null);
+ const [busyIdentity,setBusyIdentity]=useState<string|null>(null),[copyReceipt,setCopyReceipt]=useState<{owner:string;action:RecorderAction;source?:string|null}|null>(null);
  const assembly=useRef<HTMLElement>(null),[menuElement,setMenuElement]=useState<HTMLDivElement|null>(null);
  const view=recorderPresentation(session,desktop.recorderCaptionsEnabled);
- const busy=busyIdentity===identity,copied=copiedIdentity===identity,menuOpen=menu&&view.canStop;
+ const busy=busyIdentity===identity,menuOpen=menu&&view.canStop;
+ // Copying early text must never mark a later full source or final draft as copied.
+ const copied=copyReceipt?.owner===identity&&copyReceipt.action===view.primary&&copyReceipt.source===session?.sourceRevisionId;
  const {error:resizeError,menuReady}=useRecorderSize(assembly,menuElement,menuOpen,desktop.available,desktop.command,identity);
  const localMessage=localError?.identity===identity?localError.message:'';
  const presentationError=localMessage||desktop.error||resizeError||session?.error||'';
  const attention=view.state==='attention'||!!presentationError;
  const details=attention||view.showResult||view.showCaptions||session?.recordingLimitRemainingMs!=null;
  useEffect(()=>{document.documentElement.dataset.surface='recorder';return()=>{delete document.documentElement.dataset.surface;};},[]);
- useEffect(()=>{setLocalError(null);setBusyIdentity(null);setCopiedIdentity(null);},[identity]);
+ useEffect(()=>{setLocalError(null);setBusyIdentity(null);setCopyReceipt(null);},[identity]);
  async function act(name:string,payload:Record<string,unknown>={}){
   if(pendingOwner.current===identity)return false;
   const owner=identity,token=++operation.current;pendingOwner.current=owner;setBusyIdentity(owner);setLocalError(null);
@@ -38,12 +40,16 @@ export function RecorderWindow(){
  async function perform(action:RecorderAction){
   if(action==='openResult'){await act('app.showMain',{currentResult:true});return;}
   const owner=identity,recovery=action==='copyRecovery';
-  if(await act(recovery?'recoverable.copy':'result.copy',recovery?{recoverableContentId:session?.recoverableContentId}:{})&&identityRef.current===owner)setCopiedIdentity(owner);
+  setCopyReceipt(null);
+  if(await act(recovery?'recoverable.copy':'result.copy',recovery?{recoverableContentId:session?.recoverableContentId}:{})&&identityRef.current===owner){
+   setCopyReceipt({owner,action,source:session?.sourceRevisionId});
+  }
  }
  const reportCaptionRender=useCallback((token:string,asrAttemptId:string|null)=>{
   void desktop.command('session.captionRendered',{sessionId:session?.sessionId??session?.id,expectedGeneration:session?.generation,asrAttemptId,token}).catch(()=>{});
  },[desktop.command,session?.sessionId,session?.id,session?.generation]);
- const actionLabel=view.primary==='copyRecovery'?'复制已有文字':view.primary==='copyOutput'?'复制文字':session?.state.toLowerCase()==='ready'?'查看结果':'查看恢复';
+ const openLabel=session?.state.toLowerCase()==='ready'?'查看结果':'查看恢复';
+ const actionLabel=view.primary==='copyRecovery'?'复制已有文字':view.primary==='copyOutput'?'复制文字':openLabel;
  return <main className="recorder-surface"><section ref={assembly} className="recorder-assembly" data-mode-open={menuOpen} data-details={details} aria-label="录音浮层">
   {!desktop.available&&<p className="recorder-environment" role="status">请在桌面应用中打开，浏览器不会录音或生成字幕。</p>}
   <div className="recorder-toolbar" data-state={attention?'attention':view.state} role="group" aria-label="口述控制">
@@ -61,10 +67,10 @@ export function RecorderWindow(){
   {view.canStop&&session?.recordingLimitRemainingMs!=null&&<p className="recorder-limit-warning" role="status">本次录音还可继续 {Math.ceil(session.recordingLimitRemainingMs/1000)} 秒，请结束后另起一段。</p>}
   {(attention||view.showResult)&&<div className="recorder-recovery" role={presentationError?'alert':'status'} aria-live="polite">
    {(presentationError||view.message)&&<p>{presentationError||view.message}</p>}
-   {copied&&<p className="recorder-copy-notice">{view.state==='processing'?'已复制原文，本次不再自动输入；成稿完成后请手动复制。':'已复制，可回到输入框粘贴。'}</p>}
+   {copied&&<p className="recorder-copy-notice">{view.primary==='copyRecovery'?'已复制当时收到的文字，请核对完整性。':'已复制，可回到输入框粘贴。'}</p>}
    <div className="recorder-recovery-actions">
-    {(view.showResult||presentationError)&&view.state!=='processing'&&view.primary!=='openResult'&&<Button size="1" variant="ghost" color="gray" disabled={!desktop.available||busy} onClick={()=>void perform('openResult')}>查看结果</Button>}
-    {view.primary&&<Button size="1" variant="soft" disabled={!desktop.available||busy} onClick={()=>void perform(view.primary!)}>{copied&&view.primary!=='openResult'?'已复制':actionLabel}</Button>}
+    {(view.showResult||(presentationError&&session?.state.toLowerCase()==='ready'))&&view.state!=='processing'&&view.primary!=='openResult'&&<Button size="1" variant="ghost" color="gray" disabled={!desktop.available||busy} onClick={()=>void perform('openResult')}>{openLabel}</Button>}
+    {view.primary&&<Button size="1" variant="soft" disabled={!desktop.available||busy} onClick={()=>void perform(view.primary!)}>{copied&&view.primary==='copyOutput'?'已复制':actionLabel}</Button>}
    </div>
   </div>}
  </section></main>;
