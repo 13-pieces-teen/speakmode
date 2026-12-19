@@ -40,14 +40,14 @@ export function RecorderModeMenu({identity,canSelect,busy,open:menuOpen,onOpenCh
  return <Popover.Root open={menuOpen} onOpenChange={setMenu}>
   <Popover.Anchor className="recorder-mode-anchor" aria-hidden="true" />
     <Popover.Content ref={setElement} avoidCollisions={false} side="top" align="start" sideOffset={10}
-     className="recorder-mode-menu" role="menu" aria-label="选择本次场合"
+     className="recorder-mode-menu" role="menu" aria-label="选择本次指令"
      onFocusCapture={event=>{const target=event.target;if(target instanceof HTMLButtonElement&&target.classList.contains('recorder-mode-option')){focusedChoice.current=target;setPreviewMode(target.dataset.modeId??null);}}}
      onKeyDownCapture={event=>{if(event.key==='Tab')setMenu(false);}}
      onPointerLeave={()=>setPreviewMode(focusedChoice.current?.dataset.modeId??current)}
      onOpenAutoFocus={event=>event.preventDefault()}>
-     <div className="recorder-mode-heading"><span>选择场合</span><span className="recorder-mode-scope">仅本次</span></div>
+     <div className="recorder-mode-heading"><span>快捷指令</span><span className="recorder-mode-scope">仅本次</span></div>
      <p className="recorder-mode-notice" role="status">结束前请切回输入窗口。<br/>无法确认位置时，会保留成稿。</p>
-     <div className="recorder-mode-options" role="group" aria-label="本次使用场合" onKeyDown={event=>{
+     <div className="recorder-mode-options" role="group" aria-label="本次整理指令" onKeyDown={event=>{
       if(!["ArrowDown","ArrowUp","Home","End"].includes(event.key))return;
       event.preventDefault();
       const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -57,7 +57,7 @@ export function RecorderModeMenu({identity,canSelect,busy,open:menuOpen,onOpenCh
      }}>
       {options.map((option,index)=><Fragment key={option.id}>
        {index===1&&<div className="recorder-mode-separator" role="separator"/>}
-       {isPersonalMode(option.id)&&!isPersonalMode(options[index-1]?.id??'自动')&&<div className="recorder-mode-group-label">个人场合</div>}
+       {isPersonalMode(option.id)&&!isPersonalMode(options[index-1]?.id??'自动')&&<div className="recorder-mode-group-label">自定义指令</div>}
        <button type="button" className="recorder-mode-option" role="menuitemradio" data-mode-id={option.id}
         aria-checked={option.id===current} aria-label={option.name} aria-description={option.caption}
         tabIndex={option.id===current?0:-1} title={`${option.name} · ${option.caption}`} disabled={busy}

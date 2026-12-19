@@ -22,6 +22,7 @@ mod recorder_copy;
 #[path="app_writing.rs"]
 mod app_writing;
 use crate::core::writing_context::{InputContext,WritingContext};
+use crate::platform::hotkeys::CommandBinding;
 
 #[derive(Debug,Clone,Copy,Serialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase")]
@@ -129,6 +130,7 @@ const ACCIDENTAL_HOTKEY_WINDOW:Duration=Duration::from_millis(500);
 #[derive(Debug,PartialEq)]
 enum HotkeyAction { Start, Stop(String,u64), Cancel(String,u64), Busy(String,u64), Ignore }
 pub(crate) struct ActiveSession {
+    command_slot: Option<&'static str>,
     personalization:crate::core::personalization::PersonalizationConfig,
     personalization_commit:Option<Arc<CommitGuard>>,
     onboarding_lesson:Option<OnboardingLesson>,
@@ -441,7 +443,11 @@ impl AppHub {
     pub async fn start_session(self:&Arc<Self>)->Result<Value> {
         self.start_session_at(Instant::now(),Origin::UiCommand).await
     }
+    #[cfg(test)]
     fn prepare_start_state(&self,intent:Instant,origin:Origin)->Result<(String,u64,ProviderConfig,Preferences,ModeSnapshot,DictionarySnapshot)> {
+        self.prepare_start_state_with_command(intent, origin, None)
+    }
+    fn prepare_start_state_with_command(&self,intent:Instant,origin:Origin,command:Option<CommandBinding>)->Result<(String,u64,ProviderConfig,Preferences,ModeSnapshot,DictionarySnapshot)> {
             let _native=self.native_io.try_lock().map_err(|_|ApiError::new("native_busy","session","上一条复制或输入操作尚未结束"))?;
             let mut i=self.inner.lock().unwrap();
             if self.quitting.load(Ordering::SeqCst)||self.db.owner_released()||!self.capture_available.load(Ordering::SeqCst){return Err(ApiError::new("system_unavailable","session","系统录音权限或快捷键尚未恢复，请稍候"));}
@@ -456,23 +462,29 @@ impl AppHub {
             if let Some(lesson)=lesson { prefs.delivery_mode=DeliveryMode::Preview;prefs.default_mode_id=lesson.mode_id().into();prefs.app_writing.enabled=false;prefs.app_writing.input_context_enabled=false; }let config=cache.provider_config.clone();let dictionary=cache.dictionary.clone();cloud::endpoints(&config)?;
             if !i.key_configured{return Err(ApiError::new("key_required","configuration","请先在设置中配置云服务 Key"));}
             let recording_limit_ms=cloud::models::validate_asr_adapter(&config)?.product_audio_limit_seconds.saturating_mul(1000).min(RECORDING_LIMIT_MS);
-            let mode:ModeSnapshot=cache.modes.iter().find(|m|m.id==prefs.default_mode_id).cloned().ok_or_else(||ApiError::new("notFound","mode","默认整理方式已删除"))?.into();
+            // Bind against the same snapshot as the session without changing
+            // either the stored default or the recording's frozen preferences.
+            let mode_id = if let Some(binding) = command {
+                binding.resolve(&prefs).filter(|_| lesson.is_none())
+                    .ok_or_else(||ApiError::new("shortcut_expired","shortcut","指令快捷键已变化，请重新按下"))?
+            } else { &prefs.default_mode_id };
+            let mode:ModeSnapshot=cache.modes.iter().find(|m|m.id==mode_id).cloned().ok_or_else(||ApiError::new("notFound","mode","所选指令已删除"))?.into();
             let generation=i.active.as_ref().map(|s|s.generation+1).unwrap_or(1);
             let id=Uuid::new_v4().to_string();
             i.park_retryable_failure(&self.db);
             i.guards.insert(id.clone(),Arc::new(CommitGuard::new(id.clone(),generation)));
-            i.active=Some(ActiveSession{personalization:cache.personalization.clone(),personalization_commit:None,onboarding_lesson:lesson,diagnostic_trace:self.diagnostics.begin(&id,generation,origin,intent,&config,&mode),caption_render_token:None,id:id.clone(),generation,phase:SessionPhase::Starting,prefs:prefs.clone(),original_config:config.clone(),config:config.clone(),processing_stage:None,mode:mode.clone(),dictionary:dictionary.clone(),started_at:now(),started_intent:intent,finished_intent:None,ended_at:None,capture_duration_ms:0,recording_limit_ms,recording_limit_remaining_ms:None,first_samples:false,provider_ready:false,level:0.0,caption_dirty_from:0,retry_sent_samples:0,captions:Vec::new(),error:None,stop:Arc::new(AtomicBool::new(false)),cancel:CancellationToken::new(),worker_released:true,source:None,output:None,recovery_candidate:None,pending:None,cache:None,cache_complete:false,cache_created:None,target:None,target_application:None,writing_scene:None,input_context_frozen:false,input_context:None,input_context_status:if prefs.app_writing.input_context_enabled {InputContextStatus::Pending}else{InputContextStatus::Disabled},target_capture_pending:false,input_context_capture_pending:false,target_capture_failure_reason:None,delivery_failure_reason:None,delivery:None,reason:CreationReason::NormalInitial,asr_attempt_id:None,delivery_permit:None,delivery_worker_released:true,original_delivery_revoked:false,manual_copy_preserves_context:false,revision_intent_sequence:0,revision_receipt_sequence:0,processing_worker_released:false,db_pending:0,cancel_pending:false});
+            i.active=Some(ActiveSession{command_slot:command.map(|binding|binding.slot),personalization:cache.personalization.clone(),personalization_commit:None,onboarding_lesson:lesson,diagnostic_trace:self.diagnostics.begin(&id,generation,origin,intent,&config,&mode),caption_render_token:None,id:id.clone(),generation,phase:SessionPhase::Starting,prefs:prefs.clone(),original_config:config.clone(),config:config.clone(),processing_stage:None,mode:mode.clone(),dictionary:dictionary.clone(),started_at:now(),started_intent:intent,finished_intent:None,ended_at:None,capture_duration_ms:0,recording_limit_ms,recording_limit_remaining_ms:None,first_samples:false,provider_ready:false,level:0.0,caption_dirty_from:0,retry_sent_samples:0,captions:Vec::new(),error:None,stop:Arc::new(AtomicBool::new(false)),cancel:CancellationToken::new(),worker_released:true,source:None,output:None,recovery_candidate:None,pending:None,cache:None,cache_complete:false,cache_created:None,target:None,target_application:None,writing_scene:None,input_context_frozen:false,input_context:None,input_context_status:if prefs.app_writing.input_context_enabled {InputContextStatus::Pending}else{InputContextStatus::Disabled},target_capture_pending:false,input_context_capture_pending:false,target_capture_failure_reason:None,delivery_failure_reason:None,delivery:None,reason:CreationReason::NormalInitial,asr_attempt_id:None,delivery_permit:None,delivery_worker_released:true,original_delivery_revoked:false,manual_copy_preserves_context:false,revision_intent_sequence:0,revision_receipt_sequence:0,processing_worker_released:false,db_pending:0,cancel_pending:false});
             Ok((id,generation,config,prefs,mode,dictionary))
     }
-    fn prepare_start_operation(self:&Arc<Self>,intent:Instant,origin:Origin)->Result<PreparedStart> {
-        let (id,generation,config,prefs,mode,dictionary)=self.prepare_start_state(intent,origin)?;
+    fn prepare_start_operation(self:&Arc<Self>,intent:Instant,origin:Origin,command:Option<CommandBinding>)->Result<PreparedStart> {
+        let (id,generation,config,prefs,mode,dictionary)=self.prepare_start_state_with_command(intent,origin,command)?;
         self.schedule_retained_expiry();
         self.publish("recovery.changed",Value::Null);
         let preflight=self.processing_lease(&id,generation);
         Ok(PreparedStart{id,generation,config,prefs,mode,dictionary,preflight})
     }
     async fn start_session_at(self:&Arc<Self>,intent:Instant,origin:Origin)->Result<Value> {
-        let prepared=self.prepare_start_operation(intent,origin)?;let id=prepared.id.clone();let generation=prepared.generation;
+        let prepared=self.prepare_start_operation(intent,origin,None)?;let id=prepared.id.clone();let generation=prepared.generation;
         // UI callers await the full result, but losing their reply must not
         // drop ownership while a native credential/window operation still runs.
         let hub=Arc::clone(self);
@@ -736,7 +748,7 @@ impl AppHub {
     }
     fn apply_session_mode(&self,p:&Value,mode:ModeSnapshot)->Result<Value> {
         let value={let mut i=self.inner.lock().unwrap();let s=matching(&mut i,p)?;
-            if s.onboarding_lesson.is_some_and(|lesson|mode.mode_id!=lesson.mode_id()){return Err(ApiError::new("practice_scene_frozen","onboarding","练习使用当前场景，请返回引导切换练习"));}
+            if s.onboarding_lesson.is_some_and(|lesson|mode.mode_id!=lesson.mode_id()){return Err(ApiError::new("practice_scene_frozen","onboarding","练习期间指令已固定，请返回引导切换练习"));}
             if s.cancel.is_cancelled()||!matches!(s.phase,SessionPhase::Starting|SessionPhase::Recording){return Err(ApiError::new("mode_frozen","session","本次整理方式已经固定"));}s.mode=mode;self.diagnostics.mode(s.diagnostic_trace.as_ref(),&s.mode);wire(s.view())?};self.publish_session();Ok(value)
     }
     pub fn select_session_mode(&self,p:&Value)->Result<Value> {
@@ -774,8 +786,7 @@ impl AppHub {
     }
     #[cfg(test)]
     pub(crate) async fn dispatch_hotkey_intent(self:&Arc<Self>,intent:platform::hotkeys::HotkeyIntent)->Result<()> {
-        if self.lifecycle_epoch.load(Ordering::SeqCst)!=intent.lifecycle_epoch {return Ok(());}
-        self.toggle_from_hotkey_at(intent.at).await
+        self.dispatch_hotkey_intent_with_start_error(intent, |_| {}).await
     }
     pub(crate) async fn dispatch_hotkey_intent_with_start_error(self:&Arc<Self>,intent:platform::hotkeys::HotkeyIntent,
         on_start_error:impl FnOnce(ApiError)+Send+'static)->Result<()> {
@@ -789,9 +800,9 @@ impl AppHub {
         if self.lifecycle_epoch.load(Ordering::SeqCst)!=intent.lifecycle_epoch {return Ok(());}
         // Classify once against the session installed by the preceding intent.
         // Start admission is synchronous; only credential/window I/O detaches.
-        let action=self.hotkey_action_at(intent.at)?;
+        let action=self.hotkey_action_with_command(intent.at,intent.command)?;
         self.apply_hotkey_action(action,intent.at,||async move {
-            let prepared=self.prepare_start_operation(intent.at,Origin::HotkeyHook)?;
+            let prepared=self.prepare_start_operation(intent.at,Origin::HotkeyHook,intent.command)?;
             let id=prepared.id.clone();let generation=prepared.generation;let hub=Arc::clone(self);
             tokio::spawn(async move {
                 let worker=Arc::clone(&hub);
@@ -805,7 +816,27 @@ impl AppHub {
         }).await
     }
     fn hotkey_action_at(&self,intent:Instant)->Result<HotkeyAction> {
+        self.hotkey_action_with_command(intent, None)
+    }
+    fn hotkey_action_with_command(&self,intent:Instant,command:Option<CommandBinding>)->Result<HotkeyAction> {
         let i=self.inner.lock().unwrap();
+        if i.onboarding.hotkey_since.is_some_and(|since| intent < since) { return Ok(HotkeyAction::Ignore); }
+        if let Some(binding) = command {
+            // Recheck queued presses before *both* sides of the toggle. Only
+            // the original chord or the main shortcut may stop a recording.
+            if i.onboarding.active || i.shortcut_capture.is_some() { return Ok(HotkeyAction::Ignore); }
+            let cache = self.db.shared_snapshot();
+            let Some(id) = binding.resolve(&cache.preferences) else { return Ok(HotkeyAction::Ignore); };
+            if !cache.modes.iter().any(|m| m.id == id) { return Ok(HotkeyAction::Ignore); }
+            if let Some(s) = i.active.as_ref() {
+                let same = s.command_slot == Some(binding.slot)
+                    && s.prefs.command_shortcuts.get(binding.slot).is_some_and(|original| original == id);
+                if !same && (s.busy() || intent.checked_duration_since(s.started_intent)
+                    .is_some_and(|elapsed| elapsed <= ACCIDENTAL_HOTKEY_WINDOW)) {
+                    return Ok(HotkeyAction::Ignore);
+                }
+            }
+        }
         if i.shortcut_capture.is_some(){return Err(ApiError::new("capture_busy","shortcut","请先结束快捷键录制"));}
         let Some(s)=i.active.as_ref()else{return Ok(HotkeyAction::Start);};
         let Some(elapsed)=intent.checked_duration_since(s.started_intent)else{return Ok(HotkeyAction::Ignore);};

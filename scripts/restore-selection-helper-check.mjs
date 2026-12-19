@@ -68,13 +68,14 @@ export const useRef=initial=>{const index=cursor++;return slots[index]??(slots[i
 export const useEffect=(effect,deps)=>{const index=cursor++,previous=slots[index];if(!previous||!deps||deps.some((value,i)=>value!==previous.deps?.[i])){effects.push(()=>{previous?.cleanup?.();slots[index]={deps,cleanup:effect()};});}};
 export const useMemo=fn=>fn(),useCallback=fn=>fn;
 export const useId=()=>{const index=cursor++;return slots[index]??(slots[index]='synthetic-id-'+index);};
-export const useDesktop=()=>desktop,useDictations=()=>actions,useModes=()=>({findMode:()=>null});
+export const useDesktop=()=>desktop,useDictations=()=>actions,useModes=()=>({findMode:()=>null,modes:[]});
 export const useNavigationGuard=()=>navigation;
 export const focusInView=()=>{},errorMessage=error=>String(error),isPersonalMode=()=>false;
 export const toModeId=value=>value,fromCandidate=value=>value;
 export const characterDiff=(source,current)=>({source:[{text:source,changed:false}],current:[{text:current,changed:false}]});
-export const Button='button',TextArea='textarea',Select={Root:'selectRoot',Trigger:'selectTrigger',Content:'selectContent',Item:'selectItem'};
-export const HistoryReader='historyReader',findMatches=()=>[],ModeBadge='modeBadge',ModeSelector='modeSelector',RecordText='recordText',CopyAction='copyAction';
+export const Button='button',DropdownMenu={},TextArea='textarea',Select={Root:'selectRoot',Trigger:'selectTrigger',Content:'selectContent',Item:'selectItem'};
+export const quickCommands=[{id:'列成清单',name:'列成清单'},{id:'邮件沟通',name:'写成邮件'},{id:'给 AI 的任务',name:'给 AI 的任务'}];
+export const HistoryReader='historyReader',findMatches=()=>[],ModeIcon='modeIcon',ModeBadge='modeBadge',ModeSelector='modeSelector',RecordText='recordText',CopyAction='copyAction';
 export const PersonalizationReference='personalizationReference',ConfirmedContextEditor='confirmedContextEditor',ConfirmationSummary='confirmationSummary',TermCorrectionPanel='termCorrectionPanel',CandidateComparison='candidateComparison';
 export const InfoCircledIcon='icon',ArrowLeftIcon='icon',ChevronDownIcon='icon',ChevronUpIcon='icon',ClockIcon='icon',TimerIcon='icon',Pencil2Icon='icon',ReaderIcon='icon',ResetIcon='icon',TrashIcon='icon';
 export const Fragment='fragment',element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
@@ -107,7 +108,7 @@ function setup(){
  const calls=[];let record={id:'synthetic-session',revision:'output-r1',sourceRevisionId:'source-r1',title:'合成恢复测试',date:'2026-10-08',time:'12:00',mode:'结构',modeName:'结构',sourceState:'model',current:['发邀请。余下内容。','第二段保持。'],source:['不要','今天'],modified:false,undoAvailable:true,
   detail:{source:{id:'source-r1',complete:true,items:[{id:'source-1',text:'不要'},{id:'source-2',text:'今天'}]},output:{id:'output-r1',blocks:[{id:'block-1',text:'发邀请。余下内容。',sourceRefs:['source-1']},{id:'block-2',text:'第二段保持。',sourceRefs:['source-2']}]}}};
  hooks.resetHooks();hooks.setEnvironment({available:true,command:async()=>{},refresh:async()=>{}},{restore:async(value,patch)=>{calls.push({record:value,patch});},cancelCandidate:async()=>{},edit:async()=>{}});
- const render=()=>{let tree;for(let attempt=0;attempt<5;attempt++){hooks.beginRender();tree=HistoryDetail({record,onBack:()=>{}});if(!hooks.flushEffects())return tree;}throw Error('Synthetic render did not settle');};
+ const render=(props={})=>{let tree;for(let attempt=0;attempt<5;attempt++){hooks.beginRender();tree=HistoryDetail({record,onBack:()=>{},...props});if(!hooks.flushEffects())return tree;}throw Error('Synthetic render did not settle');};
  const open=()=>{let tree=render();find(tree,node=>node.type==='button'&&node.props['aria-controls']&&node.props.className==='history-compare-toggle').props.onClick();return render();};
  return {render,open,calls,setRecord:next=>{record=next;},getRecord:()=>record};
 }
@@ -142,6 +143,33 @@ await test('Confirmed insertion sends only explicit source/target ranges bound t
  assert.equal(restoreButton(env.render()),undefined);
 });
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+await test('Home preselects an instruction only once for the matching temporary result and never auto-generates',async()=>{
+ const env=setup(),record=env.getRecord(),handled=[],generated=[];
+ env.setRecord({...record,temporary:true});
+ hooks.setEnvironment({available:true},{generate:async(...args)=>generated.push(args)});
+ const rewriteRequest={id:'another-record',mode:'列成清单',token:'home-once'};
+ const props={rewriteRequest,onRewriteHandled:token=>handled.push(token)};
+ const selector=tree=>find(tree,node=>node.type==='modeSelector');
+ assert.equal(selector(env.render(props)),undefined);
+ const matched={...props,rewriteRequest:{...rewriteRequest,id:record.id}};
+ assert.equal(selector(env.render(matched)).props.value,'列成清单');
+ selector(env.render(matched)).props.onChange('邮件沟通');
+ assert.equal(selector(env.render({...matched,rewriteRequest:{...matched.rewriteRequest}})).props.value,'邮件沟通');
+ await tick();assert.deepEqual(handled,['home-once']);assert.deepEqual(generated,[]);
+});
+await test('Quick commands protect edited drafts and confirmed terms, and require a complete source',async()=>{
+ const env=setup(),record=env.getRecord(),generated=[];
+ hooks.setEnvironment({available:true},{generate:async(...args)=>generated.push(args)});
+ const quick=tree=>find(tree,node=>node.type==='button'&&node.props.children?.[1]==='列成清单');
+ env.setRecord({...record,detail:{...record.detail,source:{...record.detail.source,complete:false}}});
+ assert.equal(quick(env.render()),undefined);
+ for(const next of [{...record,modified:true},{...record,detail:{...record.detail,output:{...record.detail.output,confirmedContext:{language:'english',corrections:[]}}}}]){
+  const f=setup();f.setRecord(next);hooks.setEnvironment({available:true},{generate:async(...args)=>generated.push(args)});
+  quick(f.render()).props.onClick();
+  assert.equal(find(f.render(),node=>node.type==='modeSelector').props.value,'列成清单');
+  await tick();assert.deepEqual(generated,[]);
+ }
+});
 const recoveryButton=tree=>find(tree,node=>node.type==='button'&&node.props.children==='核对整理候选');
 function setupRecovery(review){
  const env=setup(),record=env.getRecord(),calls=[];

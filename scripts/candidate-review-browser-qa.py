@@ -65,7 +65,7 @@ def calls(page, name):
 
 def generate(page):
     page.get_by_role('button', name='查看与调整', exact=True).click()
-    page.get_by_role('button', name='换种整理', exact=True).click()
+    page.get_by_role('button', name='快捷改写', exact=True).click()
     page.get_by_role('button', name='生成候选', exact=True).click()
     expect(page.get_by_role('heading', name='新候选', exact=True)).to_be_visible()
     return page.get_by_role('region', name='候选改动对照', exact=True)
@@ -134,6 +134,7 @@ def run(browser, args, rows, errors, external):
         expect(page.get_by_role('heading',name='新候选',exact=True)).to_have_count(0)
         expect(page.locator('.history-current')).to_contain_text(value)
         assert calls(page,'revision.adopt')[0]['payload']['reviewedText']==value
+        page.get_by_role('button',name='版本与操作',exact=True).click()
         page.get_by_role('button',name='撤销上次修改',exact=True).click()
         expect(page.locator('.history-current')).to_contain_text(BEFORE)
         assert not calls(page,'result.copy') and not calls(page,'app.showMain')
@@ -252,13 +253,13 @@ def run(browser, args, rows, errors, external):
     def late(page):
         page.evaluate('window.__speakmodeQA.delayCandidate=true')
         page.get_by_role('button',name='查看与调整',exact=True).click()
-        page.get_by_role('button',name='换种整理',exact=True).click()
+        page.get_by_role('button',name='快捷改写',exact=True).click()
         page.get_by_role('button',name='生成候选',exact=True).click()
         page.wait_for_function('window.__speakmodeQA.pendingCandidate.length===1')
         page.locator('.history-mode-panel').get_by_role('button',name='取消',exact=True).click()
         page.evaluate('window.__speakmodeQA.pendingCandidate.splice(0).forEach(resolve=>resolve())')
         expect(page.get_by_role('heading',name='新候选',exact=True)).to_have_count(0)
-        expect(page.get_by_role('button',name='换种整理',exact=True)).to_be_enabled()
+        expect(page.get_by_role('button',name='快捷改写',exact=True)).to_be_enabled()
         assert not calls(page,'revision.adopt')
         return {'cancelledLateCandidateIgnored':True}
     case('15-cancel-late-generation',late)

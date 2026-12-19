@@ -49,6 +49,9 @@ pub enum DeliveryMode { Direct, Preview }
 pub struct Preferences {
     pub version: u64,
     pub shortcut: String,
+    /// Ctrl+Shift+F1 through F8, keyed by function key and bound to stable mode IDs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub command_shortcuts: std::collections::BTreeMap<String, String>,
     pub microphone_id: Option<String>,
     pub language: String,
     pub default_mode_id: String,
@@ -66,9 +69,39 @@ pub struct Preferences {
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { version: 1, shortcut: "alt_right".into(), microphone_id: None,
+        Self { version: 1, shortcut: "alt_right".into(), command_shortcuts: Default::default(), microphone_id: None,
             language: "auto".into(), default_mode_id: "auto".into(),
             delivery_mode: DeliveryMode::Direct, soft_voice_enabled: false, recorder_captions_enabled: false, app_writing: Default::default(), keep_history: true, launch_at_login: false }
+    }
+}
+
+/// Reuse the keyboard library's side-aware matching for both validation and input.
+pub(crate) fn command_slot(key: Option<handy_keys::Key>, mods: handy_keys::Modifiers) -> Option<&'static str> {
+    use handy_keys::{Key, Modifiers};
+    if !(Modifiers::CTRL | Modifiers::SHIFT).matches(mods) { return None; }
+    match key? {
+        Key::F1 => Some("F1"), Key::F2 => Some("F2"), Key::F3 => Some("F3"), Key::F4 => Some("F4"),
+        Key::F5 => Some("F5"), Key::F6 => Some("F6"), Key::F7 => Some("F7"), Key::F8 => Some("F8"),
+        _ => None,
+    }
+}
+
+impl Preferences {
+    pub(crate) fn validate_command_shortcuts(&self) -> Result<(), &'static str> {
+        if self.command_shortcuts.is_empty() { return Ok(()); }
+        if self.command_shortcuts.len() > 8 { return Err("指令快捷键最多设置 8 个"); }
+        let primary = self.shortcut.parse::<handy_keys::Hotkey>().map_err(|_| "录音快捷键无效")?;
+        let conflict = command_slot(primary.key, primary.modifiers);
+        let mut ids = std::collections::HashSet::new();
+        for (slot, mode_id) in &self.command_shortcuts {
+            if !matches!(slot.as_bytes(), [b'F', b'1'..=b'8']) {
+                return Err("指令快捷键仅支持 Ctrl+Shift+F1 到 F8");
+            }
+            if conflict == Some(slot.as_str()) { return Err("指令快捷键不能与录音快捷键相同"); }
+            if mode_id.is_empty() || mode_id.len() > 1024 { return Err("请选择有效的指令"); }
+            if !ids.insert(mode_id) { return Err("每条指令只能绑定一个快捷键"); }
+        }
+        Ok(())
     }
 }
 

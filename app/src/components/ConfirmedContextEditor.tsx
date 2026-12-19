@@ -1,4 +1,5 @@
 import {useId,useState} from 'react';
+import {ChevronDownIcon} from '@radix-ui/react-icons';
 import {Button,Select,TextArea,TextField} from '@radix-ui/themes';
 import type {ConfirmedContext,SourceRevision,SourceCorrection} from '../services/contracts';
 import {captureRestoreSelection,type RestoreSelection} from './restoreSelection';
@@ -24,11 +25,13 @@ export function ConfirmedContextEditor({source,value,onChange,disabled}:{source:
  function select(element:HTMLTextAreaElement){setSelection(captureRestoreSelection({id:source.id,revisionId:source.id,text},element.selectionStart,element.selectionEnd));}
  function add(){if(!valid||!range)return;const correction:SourceCorrection={start:range.start,end:range.end,expectedText:selected,replacement:replacement.trim()};update({...context,corrections:[...context.corrections,correction].sort((a,b)=>a.start-b.start)});setSelection(null);setReplacement('');}
  return <div className="confirmed-context-editor">
+  <div className="history-draft-language">
   <label htmlFor={`${id}-language`}>成稿语言</label>
   <Select.Root value={context.language} disabled={disabled} onValueChange={language=>update({...context,language:language as ConfirmedContext['language']})}>
    <Select.Trigger id={`${id}-language`} aria-label="本条成稿语言"/><Select.Content><Select.Item value="asSpoken">跟随口述</Select.Item><Select.Item value="english">英文成稿</Select.Item></Select.Content>
   </Select.Root>
-  <details><summary>确认识别内容{context.corrections.length>0?`（${context.corrections.length} 处）`:''}</summary>
+  </div>
+  <details><summary>确认识别内容<span>{context.corrections.length>0?`已确认 ${context.corrections.length} 处`:'可选'}<ChevronDownIcon/></span></summary>
    <p className="history-secondary">有听错的专名或年份？划选原文，填入你确认的内容。可以跨段选择，每处最多 240 字，共 8 处。只用于这条记录。</p>
    <TextArea aria-label="选择需要确认的识别内容" value={text} readOnly disabled={disabled} rows={7} onSelect={e=>select(e.currentTarget)} onPointerUp={e=>select(e.currentTarget)} onKeyDown={e=>{
     const el=e.currentTarget,next=moveCorrectionSelection(el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,e.key,e.shiftKey,e.ctrlKey||e.altKey||e.metaKey||e.nativeEvent.isComposing);

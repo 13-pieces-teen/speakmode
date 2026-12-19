@@ -12,4 +12,5 @@ export interface OnboardingState {
   active: boolean;
   shortcutPresses: number;
 }
-export const onboardingSteps: OnboardingStep[] = ['welcome', 'setup', 'shortcut', 'chat', 'document', 'ready'];
+// Both practice routes share the same progress marker. Keep persisted route IDs stable.
+export const onboardingSteps: OnboardingStep[] = ['welcome', 'setup', 'shortcut', 'chat', 'ready'];

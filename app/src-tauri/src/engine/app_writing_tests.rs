@@ -72,6 +72,27 @@ fn email_profile(h:&AppHub) {
 }
 
 #[tokio::test]
+async fn recording_output_instructions_are_session_only_and_do_not_inherit_email_permissions() {
+    let h = hub();
+    install(&h, "s", SessionPhase::Recording, false);
+    email_profile(&h);
+    let original = h.db.preferences().unwrap().default_mode_id;
+    for id in ["checklist", "ai_task"] {
+        h.select_session_mode_async(&json!({
+            "sessionId":"s", "expectedGeneration":7, "modeId":id, "revision":1
+        })).await.unwrap();
+        assert_eq!(view(&h).mode_snapshot, h.db.mode_snapshot(id, None).unwrap());
+        assert_eq!(h.db.preferences().unwrap().default_mode_id, original);
+        let mut inner = h.inner.lock().unwrap();
+        let active = inner.active.as_mut().unwrap();
+        active.target_application = Some("outlook.exe".into());
+        let frozen = app_writing::freeze(active).unwrap();
+        assert_eq!(frozen.scene, AppWritingScene::General);
+        assert!(frozen.personalization.is_none());
+    }
+}
+
+#[tokio::test]
 async fn original_source_copy_preserves_scene_context_and_profile_before_or_after_freeze(){
     for (application,label,scene) in [("wechat.exe","",AppWritingScene::Chat),("outlook.exe","",AppWritingScene::Email),("msedge.exe","Email body",AppWritingScene::Email)] {
         for copy_before_freeze in [true,false] {

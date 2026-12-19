@@ -39,9 +39,15 @@ def fixture():
         d['source'].update(id=source, sessionId=sid, items=[dict(id=sid, text=raw, isFinal=True)])
         d['output'].update(id=output, sessionId=sid, sourceRevisionId=source, modeSnapshot=mode,
                            blocks=[dict(id=sid, text=text, sourceRefs=[sid])])
+        if i == 0:
+            d['output']['writingReceipt'] = dict(scene='email', language='asSpoken', contextUsed=False,
+                personalization=dict(version=2, profileName='工作沟通', background={'profession':'产品经理'},
+                                     rules=[], omitted=[]))
         d['_title'] = text[:40]
         details.append(d)
     data.update(details=details, detail=details[0], activityDays=[dict(date='2026-11-10', count=3)])
+    data['snapshot']['modes'].append(dict(id='qa-progress',name='项目进展',baseMode='structure',
+                                          rules='按完成状态分组',revision=2,builtin=False))
     return data
 
 
@@ -114,6 +120,68 @@ def check(browser, out):
     button('打开记录').click()
     page.locator('.history-detail').wait_for()
     record('history-detail')
+    # History details with a personalization reference used to separate the
+    # trigger from its panel and shrink every unfocused radio to its text.
+    rewrite = button('快捷改写')
+    rewrite.click()
+    panel = page.locator('.history-rewrite')
+    choices = panel.locator('.mode-common').get_by_role('radio')
+    expect(panel.get_by_role('heading', name='选择改写指令')).to_be_focused()
+    expect(choices).to_have_count(4)
+    for w,h in widths:
+        page.set_viewport_size(dict(width=w,height=h))
+        # Wait for the responsive columns and font metrics before testing scroll placement.
+        page.evaluate('document.fonts.ready')
+        page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))")
+        panel.evaluate("e=>e.scrollIntoView({block:'nearest'})")
+        actions = page.locator('.history-quick-actions').bounding_box()
+        assert 0 <= panel.bounding_box()['y']-actions['y']-actions['height'] <= 16, w
+        assert panel.evaluate("e=>e.scrollWidth<=e.clientWidth+1"), w
+        rects = choices.evaluate_all("""els=>els.map(e=>{
+          const r=e.getBoundingClientRect();
+          return [r.top,r.width,e.scrollWidth-e.clientWidth]})""")
+        assert all(r[2]<=1 for r in rects), (w,rects)
+        if w>=720:
+            assert max(r[0] for r in rects)-min(r[0] for r in rects)<1, (w,rects)
+            assert max(r[1] for r in rects)-min(r[1] for r in rects)<1, (w,rects)
+        expect(button('生成候选'), f"Generate action outside {w}x{h} viewport").to_be_in_viewport()
+        page.screenshot(path=out/f'history-rewrite-{w}.png', animations='disabled')
+    page.set_viewport_size(dict(width=1360,height=900))
+    page.keyboard.press('Tab')
+    expect(panel.get_by_role('radio', name='写成邮件',exact=True)).to_be_focused()
+    # Radix schedules roving focus on a timer and selects on focus while
+    # the arrow is held. A zero-delay keypress can release before that event.
+    ai_task = panel.get_by_role('radio', name='给 AI 的任务',exact=True)
+    page.keyboard.down('ArrowRight')
+    try:
+        expect(ai_task).to_be_focused()
+        expect(ai_task).to_be_checked()
+    finally:
+        page.keyboard.up('ArrowRight')
+    expect(panel.locator('.mode-choice-description')).to_contain_text('整理任务、约束和预期输出')
+    language = panel.get_by_role('combobox', name='本条成稿语言')
+    language.click()
+    page.get_by_role('option', name='英文成稿').click()
+    expect(language).to_have_text('英文成稿')
+    language.click()
+    page.keyboard.press('Escape')
+    expect(panel).to_be_visible()
+    expect(language).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(rewrite).to_be_focused()
+    expect(panel).to_have_count(0)
+    rewrite.click()
+    expect(panel.get_by_role('radio', name='写成邮件',exact=True)).to_be_checked()
+    expect(language).to_have_text('跟随口述')
+    rewrite.click()
+    expect(panel).to_have_count(0)
+    assert not page.evaluate("window.__speakmodeQA.ledger.some(c=>c.name==='history.rewrite')")
+    button('个性化参考').click()
+    expect(page.locator('.history-reference-panel')).to_contain_text('工作沟通')
+    button('版本与操作').click()
+    expect(page.locator('.history-reference-panel')).to_have_count(0)
+    expect(button('撤销上次修改')).to_be_visible()
+    button('版本与操作').click()
     button('识别稿').click()
     expect(page.locator('.history-current')).to_contain_text('松林厅')
     button('复制识别稿').click()
@@ -148,7 +216,7 @@ def check(browser, out):
     expect(page.locator('.history-count')).to_have_text('21 条')
     button('载入更多').click()
     expect(rows).to_have_count(21)
-    page.get_by_role('combobox',name='按场合筛选').click()
+    page.get_by_role('combobox',name='按指令筛选').click()
     page.get_by_role('option',name='技术沟通',exact=True).click()
     expect(rows).to_have_count(4)
     search.fill('麦克风')
@@ -176,6 +244,35 @@ def check(browser, out):
     expect(rows.nth(3)).to_be_focused()
     page.locator('.history-preferences').click()
     expect(page.locator('#keep-history')).to_be_in_viewport()
+    # A Home shortcut should select the corresponding instruction, never
+    # send an implicit rewrite request when opening a record or re-rendering it.
+    page.set_viewport_size(dict(width=1220, height=820))
+    button('首页').click()
+    page.locator('.latest-commands').get_by_role('button',name='列成清单',exact=True).click()
+    expect(panel.get_by_role('radio',name='列成清单',exact=True)).to_be_checked()
+    expect(panel.locator('.history-rewrite-footer')).to_contain_text('调用文字服务')
+    panel.get_by_role('button',name='取消',exact=True).click()
+    expect(panel).to_have_count(0)
+    button('我的指令').click()
+    page.get_by_role('menuitem',name='项目进展',exact=True).click()
+    expect(panel.get_by_role('radio',name='项目进展',exact=True)).to_be_checked()
+    panel.get_by_role('button',name='取消',exact=True).click()
+    assert not page.evaluate("window.__speakmodeQA.ledger.some(c=>c.name==='history.rewrite')")
+    # Each direct instruction must be bound to this source/revision and leave
+    # the record and saved default intact unless the user adopts a candidate.
+    for name,mid in [('列成清单','checklist'),('写成邮件','email'),('给 AI 的任务','ai_task')]:
+        page.get_by_role('group',name='常用改写指令').get_by_role('button',name=name,exact=True).click()
+        page.wait_for_function("window.__speakmodeQA.pendingRewrite.length===1")
+        request = page.evaluate("window.__speakmodeQA.ledger.filter(c=>c.name==='history.rewrite').at(-1).payload")
+        assert (request['sessionId'],request['sourceRevisionId'],request['baseRevisionId'],request['modeId']) == ('test-0','source-0','output-0',mid)
+        page.evaluate("window.__speakmodeQA.pendingRewrite.shift()()")
+        expect(page.get_by_role('heading',name='新候选')).to_be_visible()
+        button('取消候选').click()
+        page.wait_for_function("window.__speakmodeQA.pendingCancel.length===1")
+        assert page.evaluate("window.__speakmodeQA.ledger.filter(c=>c.name==='history.cancelCandidate').at(-1).payload.runId")==request['runId']
+        page.evaluate("window.__speakmodeQA.pendingCancel.shift()()")
+        expect(rewrite).to_be_focused()
+    assert not page.evaluate("window.__speakmodeQA.ledger.some(c=>['revision.adopt','mode.setDefault'].includes(c.name))")
     assert not errors, errors
     page.close()
 

@@ -153,7 +153,7 @@ def main():
                             page.get_by_role('textbox',name='正确写法',exact=True).fill('Figma')
                             expect(page.locator('.history-correction-preview')).to_contain_text('🙂Figma和飞格玛。其他文字保持。')
                             page.get_by_role('checkbox',name='记住这个写法',exact=False).check()
-                            expect(panel).to_contain_text('撤销本次文本修改不会删除词条')
+                            expect(panel).to_contain_text('撤销文本修改不会删除已记住的词')
                             if name=='memory-correction':expect(panel).to_contain_text('本次正文不保存')
                             if name=='correction-cancel':
                                 page.get_by_role('button',name='取消纠正',exact=True).click();expect(panel).to_have_count(0)
@@ -173,10 +173,13 @@ def main():
                                 calls=[call for call in qa.command_ledger(page) if call['name']=='revision.correctTerm'];assert len(calls)==1
                                 patch=calls[0]['payload']['patch'];assert patch=={'blockId':'synthetic-block-1','start':1,'end':4,'expectedText':'飞格玛','replacement':'Figma'},patch
                                 row['correctionPayload']=calls[0]['payload']
+                                page.get_by_role('button',name='版本与操作',exact=True).click()
                                 page.get_by_role('button',name='撤销上次修改',exact=True).click()
                                 expect(page.locator('.history-current')).to_contain_text('🙂飞格玛和飞格玛。其他文字保持。')
                                 page.get_by_role('button',name='纠正词条',exact=True).click()
-                                expect(page.locator('.history-correction-remember')).to_contain_text('已有 1 / 200 词')
+                                page.get_by_role('textbox',name='正确写法',exact=True).fill('Figma')
+                                page.get_by_role('checkbox',name='记住这个写法',exact=False).check()
+                                expect(panel).to_contain_text('词典中已有此词')
                     row['status']='INSPECTED' if args.inspect_only else 'PASS'
                     page.screenshot(path=str(args.out/(name+'-final.png')),full_page=True)
                     assert not any(call['name'].startswith(('credential.','session.')) or call['name'] in ('mode.preview','result.copy') for call in qa.command_ledger(page))

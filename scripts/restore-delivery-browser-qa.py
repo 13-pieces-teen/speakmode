@@ -349,7 +349,7 @@ def main():
                     restored = page.evaluate("window.__speakmodeQA.detail.output.blocks")
                     page.locator(".history-current").scroll_into_view_if_needed()
                     screenshot(page, args.out / "02-restored-before-undo.png")
-                    page.get_by_text("更多操作与本次参考", exact=True).click()
+                    page.get_by_role("button", name="版本与操作", exact=True).click()
                     page.get_by_role("button", name="撤销上次修改", exact=True).click()
                     expect(page.locator(".history-current")).to_contain_text("🙂进行测试。余下内容保持不变。")
                     assert "今天" not in page.locator(".history-current").inner_text()
@@ -408,9 +408,9 @@ def main():
 
                 def close_reopen(page):
                     open_history(page);choose_source_target(page);target_intent(page, 2, 2);expect(preview(page)).to_have_count(1)
-                    page.get_by_role("button", name=re.compile("^收起识别稿对照")).click()
+                    page.get_by_role("button", name="对照识别稿", exact=True, expanded=True).click()
                     expect(page.get_by_role("textbox", name=TARGET_LABEL, exact=True)).to_have_count(0)
-                    page.get_by_role("button", name=re.compile("^对照识别稿")).click()
+                    page.get_by_role("button", name="对照识别稿", exact=True, expanded=False).click()
                     expect(preview(page)).to_have_count(0)
                     expect(page.get_by_role("textbox", name=TARGET_LABEL, exact=True)).to_have_count(0)
                     expect(page.get_by_role("combobox", name="选择恢复目标", exact=True)).to_contain_text("选择结果段")

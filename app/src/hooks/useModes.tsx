@@ -1,6 +1,6 @@
 import {createContext,useContext,useMemo,type ReactNode} from 'react';
 import {useDesktop} from '../services/DesktopProvider';
-import {fromModeId,toModeId,type Mode} from '../model';
+import {commandName,fromModeId,toModeId,type Mode} from '../model';
 import type {ModeRecord,NativePreferences} from '../services/contracts';
 import {isPersonalMode,type PersonalMode} from '../modes';
 export type ModeDraft=Omit<PersonalMode,'version'>&{expectedRevision:number|null};
@@ -15,7 +15,7 @@ export function ModeProvider({children}:{children:ReactNode}) {
   const findMode=(id:Mode)=>modes.find(m=>m.id===id);
   return {
    modes,defaultMode:fromModeId(defaultModeId),sessionAvailable:available,findMode,
-   label:id=>findMode(id)?.name??(isPersonalMode(id)?'自定义场合':id),
+   label:id=>findMode(id)?.name??(isPersonalMode(id)?'自定义指令':commandName(id)),
    setDefaultMode:async mode=>{
     const saved=await command<NativePreferences>('mode.setDefault',{modeId:toModeId(mode),expectedVersion:version});
     acceptPreferences(saved);await refresh();

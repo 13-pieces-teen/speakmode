@@ -17,7 +17,7 @@ async fn a_short_physical_f8_press_drives_cancel_before_key_up_and_hold_repeat_c
         assert!(!tap.feed(event(false),start+Duration::from_millis(1)));
         let second=start+Duration::from_millis(interval_ms);
         assert!(tap.feed(event(true),second));
-        h.dispatch_hotkey_intent(HotkeyIntent{at:second,lifecycle_epoch:0}).await.unwrap();
+        h.dispatch_hotkey_intent(HotkeyIntent{at:second,lifecycle_epoch:0,command:None}).await.unwrap();
         assert_eq!(view(&h).state,SessionPhase::Cancelled);assert_eq!(hides.load(Ordering::SeqCst),1);
         // Cancellation refresh occurs before the second press is released.
         tap.reset();drop(processing);
@@ -71,7 +71,7 @@ async fn rapid_second_trigger_cancels_and_hides_without_final_asr_rewrite_or_del
         h.inner.lock().unwrap().active.as_mut().unwrap().phase=phase;
         h.set_stop_target_control(Arc::new(|_|panic!("accidental cancellation must not enter stop target inspection")));
         let hides=hide_spy(&h);
-        h.dispatch_hotkey_intent(HotkeyIntent{at:start+ACCIDENTAL_HOTKEY_WINDOW,lifecycle_epoch:0}).await.unwrap();
+        h.dispatch_hotkey_intent(HotkeyIntent{at:start+ACCIDENTAL_HOTKEY_WINDOW,lifecycle_epoch:0,command:None}).await.unwrap();
         assert_eq!(view(&h).state,SessionPhase::Cancelled);assert_eq!(hides.load(Ordering::SeqCst),1);
         assert!(!view(&h).worker_released,"cancelling never impersonates a processing worker exit");
         assert!(!view(&h).can_retry_asr);assert!(!view(&h).can_retry_rewrite);
@@ -134,8 +134,8 @@ async fn rapid_queued_intents_keep_physical_order_and_original_time_despite_slow
             }
         }
     }));
-    tx.send(HotkeyIntent{at:start,lifecycle_epoch:0}).await.unwrap();seen.await.unwrap();
-    tx.send(HotkeyIntent{at:start+Duration::from_millis(100),lifecycle_epoch:0}).await.unwrap();
+    tx.send(HotkeyIntent{at:start,lifecycle_epoch:0,command:None}).await.unwrap();seen.await.unwrap();
+    tx.send(HotkeyIntent{at:start+Duration::from_millis(100),lifecycle_epoch:0,command:None}).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst),1);assert_eq!(view(&h).state,SessionPhase::Starting);
     release.send(()).unwrap();drop(tx);task.await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst),2);assert_eq!(view(&h).state,SessionPhase::Cancelled);
@@ -144,7 +144,7 @@ async fn rapid_queued_intents_keep_physical_order_and_original_time_despite_slow
 
 #[tokio::test]
 async fn queued_shortcut_from_an_older_lifecycle_cannot_restart_after_resume() {
-    let h=hub();let intent=HotkeyIntent{at:Instant::now(),lifecycle_epoch:0};
+    let h=hub();let intent=HotkeyIntent{at:Instant::now(),lifecycle_epoch:0,command:None};
     h.reserve_lifecycle_epoch();h.capture_available.store(true,Ordering::SeqCst);
     h.dispatch_hotkey_intent(intent).await.unwrap();
     assert!(h.inner.lock().unwrap().active.is_none());
@@ -172,7 +172,7 @@ fn later_processing_shortcuts_are_busy_and_do_not_erase_the_current_result() {
 async fn gestures_queued_before_manual_cancel_completion_cannot_reopen_the_recorder() {
     let h=hub();install(&h,"s",SessionPhase::Recording,true);let start=Instant::now()-Duration::from_secs(2);
     h.inner.lock().unwrap().active.as_mut().unwrap().started_intent=start;
-    let old=HotkeyIntent{at:start+Duration::from_secs(1),lifecycle_epoch:0};
+    let old=HotkeyIntent{at:start+Duration::from_secs(1),lifecycle_epoch:0,command:None};
     h.cancel_session_async(&identity("s")).await.unwrap();
     assert_eq!(h.hotkey_action_at(old.at).unwrap(),HotkeyAction::Ignore);
     h.dispatch_hotkey_intent(old).await.unwrap();assert_eq!(view(&h).state,SessionPhase::Cancelled);

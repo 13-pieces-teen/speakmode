@@ -1,35 +1,8 @@
-import { ReloadIcon } from '@radix-ui/react-icons';
+import { CopyIcon, ReloadIcon } from '@radix-ui/react-icons';
 import { Button } from '@radix-ui/themes';
 import type { ResolvedMode } from '../model';
 import type { BuiltinModeOption } from '../modes';
-
-// Static examples let people compare the same input without saving a setting or sending a request.
-const examples = [
-  {
-    input: '嗯，登录 API 已经接好了。麻烦周五前测一下，哦对，先测安卓，再测 iOS。',
-    outputs: {
-      自动: '登录 API 已接好。麻烦周五前测一下，先测安卓，再测 iOS。',
-      聊天消息: '登录 API 接好啦，麻烦周五前测一下。先测安卓，再测 iOS。',
-      文档写作: '登录 API 已完成对接。请在周五前完成测试，测试顺序为安卓、iOS。',
-      邮件沟通: '登录 API 已完成对接。\n\n烦请在周五前完成测试，先测试安卓，再测试 iOS。',
-      技术沟通: '登录 API 已完成对接。请在周五前按以下顺序测试。\n1. 安卓\n2. iOS',
-      轻整理: '登录 API 已经接好了。麻烦周五前测一下，先测安卓，再测 iOS。',
-      结构: '登录 API 已完成对接。\n请在周五前完成以下测试。\n1. 安卓\n2. iOS',
-    },
-  },
-  {
-    input: '那个，新版先别发，缓存的问题还没解决。等修好了先跑回归，通过了再上线。',
-    outputs: {
-      自动: '新版先别发，缓存问题还没解决。修好后先跑回归，通过后再上线。',
-      聊天消息: '新版先别发，缓存问题还没解决。修好后先跑回归，过了再上线。',
-      文档写作: '缓存问题尚未解决，暂缓发布新版本。修复后需先完成回归测试，测试通过后再上线。',
-      邮件沟通: '缓存问题尚未解决，请暂缓发布新版本。\n\n修复后请先进行回归测试，通过后再上线。',
-      技术沟通: '缓存问题尚未解决，暂缓发布。\n1. 修复缓存问题。\n2. 执行回归测试，通过后再上线。',
-      轻整理: '新版先别发，缓存问题还没解决。等修好后先跑回归，通过后再上线。',
-      结构: '暂缓发布新版。\n1. 修复缓存问题。\n2. 回归测试通过后再上线。',
-    },
-  },
-];
+import { examples } from '../modeExamples';
 
 function PaperPlane() {
   return <svg viewBox="0 0 108 70" className="mode-paper-plane" fill="none" aria-hidden="true">
@@ -43,29 +16,34 @@ function PaperPlane() {
   </svg>;
 }
 
-export function ModeExample({ mode, alternate, onSwitch }: {
+export function ModeExample({ mode, alternate, onSwitch, onAdapt, disabled }: {
   mode: BuiltinModeOption;
   alternate: boolean;
   onSwitch: () => void;
+  onAdapt: (sample: string) => void;
+  disabled: boolean;
 }) {
   const example = examples[alternate ? 1 : 0];
-  return <section id="mode-example" className="mode-example mode-illustrated" aria-label="场合预览">
-    <PaperPlane />
-    <div aria-live="polite" aria-atomic="true">
-      <h3>{mode.id}示例</h3>
-      <p className="mode-example-detail">{mode.detail}</p>
-      <div className="mode-example-source">
-        <span>口述原文</span>
-        <p>{example.input}</p>
-      </div>
-      <div className="mode-example-output">
-        <span>整理后</span>
-        <p>{example.outputs[mode.id]}</p>
-      </div>
-    </div>
-    <footer>
+  const outputs: Partial<Record<BuiltinModeOption['id'], string>> = example.outputs;
+  return <section id="mode-example" className="mode-example mode-illustrated" aria-label="指令预览">
+    <header>
       <span>本地示例</span>
       <Button variant="ghost" size="1" onClick={onSwitch}><ReloadIcon />换个示例</Button>
+    </header>
+    <div className="mode-example-source">
+      <span>口述原文</span>
+      <p>{example.input}</p>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <div className="mode-example-output">
+        <h3>{mode.name}</h3>
+        <p>{outputs[mode.id]}</p>
+      </div>
+      <p className="mode-example-detail">{mode.detail}</p>
+    </div>
+    <footer>
+      <Button id="mode-adapt" variant="ghost" size="1" disabled={disabled}
+        onClick={() => onAdapt(example.input)}><CopyIcon />以此新建</Button>
     </footer>
   </section>;
 }

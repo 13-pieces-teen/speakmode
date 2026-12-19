@@ -152,6 +152,16 @@
 .setting-row-copy p { margin: 3px 0 0; font-size: 13px; line-height: 21px; color: var(--sm-muted); overflow-wrap: anywhere; }
 .setting-row-control { display: flex; justify-content: flex-end; min-width: 0; max-width: 100%; }
 .setting-row-control > .rt-SwitchRoot { margin-top: 12px; }
+.command-bindings { display:grid; gap:8px; width:100%; min-width:0; }
+.command-bindings .settings-select { width:100%; min-width:0; }
+.command-bindings > div { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.command-bindings > div .settings-select { flex:1 1 138px; width:auto; }
+.command-bindings ul { list-style:none; padding:0; margin:0 0 2px; }
+.command-bindings li { display:flex; gap:8px; align-items:center; padding:6px 0; font-size:13px; }
+.command-bindings li span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.command-bindings li kbd { white-space:nowrap; }
+.command-bindings li .rt-Button { margin:0; }
+
 .settings-select.rt-SelectTrigger {
   width: 100%; min-width: 0; height: 41px; border-radius: 11px; padding: 0 13px;
   box-shadow: inset 0 0 0 1px var(--sm-line); background: var(--sm-mist); color: var(--sm-ink); font-size: 14px;

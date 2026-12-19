@@ -25,7 +25,11 @@ impl AppHub {
 
     fn onboarding_shortcut_check(&self) -> Result<bool> {
         let mut i = self.inner.lock().unwrap();
-        if !i.onboarding.active || self.db.snapshot().onboarding.step != OnboardingStep::Shortcut { return Ok(false); }
+        if !i.onboarding.active { return Ok(false); }
+        if i.settings_pending.is_some() { return Ok(true); }
+        let step = self.db.shared_snapshot().onboarding.step;
+        // Welcome, setup and ready consume the tap without opening a microphone.
+        if step != OnboardingStep::Shortcut { return Ok(step.lesson().is_none()); }
         if !i.onboarding.focused {
             return Err(ApiError::new("onboarding_focus_required", "onboarding", "请回到使用引导测试快捷键"));
         }
@@ -59,21 +63,19 @@ impl AppHub {
             i.onboarding.active = true;
             i.onboarding.focused = true;
             i.onboarding.shortcut_presses = 0;
+            i.onboarding.hotkey_since = Some(Instant::now());
             drop(i);
             return Ok(self.onboarding_view());
         }
         if !self.inner.lock().unwrap().onboarding.active {
             return Err(ApiError::new("onboarding_inactive", "onboarding", "请先打开使用引导"));
         }
-        let mut next = self.db.snapshot().onboarding;
+        let mut next = self.db.shared_snapshot().onboarding.clone();
+        let previous_step = next.step;
         let expected = number(payload, "expectedVersion")?;
         match name {
             "onboarding.step" => {
-                let step:OnboardingStep = parse(payload["step"].clone())?;
-                if step == OnboardingStep::Ready && next.completed_lessons.len() != 2 {
-                    return Err(ApiError::new("practice_required", "onboarding", "请先完成两次口述练习"));
-                }
-                next.step = step;
+                next.step = parse(payload["step"].clone())?;
             }
             "onboarding.acceptLesson" => {
                 let id = text(payload, "sessionId")?;
@@ -83,37 +85,56 @@ impl AppHub {
                     let s = i.active.as_ref().filter(|s|s.id == id && s.generation == generation)
                         .ok_or_else(||ApiError::new("stale_session", "onboarding", "练习已变化，请核对当前结果"))?;
                     s.onboarding_lesson.filter(|lesson|next.step.lesson() == Some(*lesson)
+                        && s.mode.mode_id == lesson.mode_id()
                         && s.phase == SessionPhase::Ready && !s.busy() && s.resources_released()
                         && s.first_samples && s.prefs.delivery_mode == DeliveryMode::Preview)
-                        .ok_or_else(||ApiError::new("practice_required", "onboarding", "请先完成当前场景的一次真实口述"))?
+                        .ok_or_else(||ApiError::new("practice_required", "onboarding", "请先用当前指令完成一次真实口述"))?
                 };
                 let detail = db_detail(self.db_read(DbCommand::GetResult { session_id:id.into() }).await?)?;
-                if detail.session.seed.generation != generation || !detail.source.complete
+                if detail.session.seed.generation != generation || detail.session.seed.mode_snapshot.mode_id != lesson.mode_id()
+                    || !detail.source.complete
                     || detail.source.items.iter().all(|item|item.text.trim().is_empty())
-                    || detail.output.as_ref().is_none_or(|output|output.blocks.iter().all(|block|block.text.trim().is_empty())) {
+                    || detail.output.as_ref().is_none_or(|output|output.mode_snapshot.mode_id != lesson.mode_id()
+                        || output.blocks.iter().all(|block|block.text.trim().is_empty())) {
                     return Err(ApiError::new("practice_required", "onboarding", "请先完成口述并取得可查看的结果"));
                 }
                 let output=detail.output.as_ref().unwrap();
                 if (output.rewrite_fallback.is_some() || output.rewrite_recovery.is_some() || output.kind==RevisionKind::UseSource)
                     && payload.get("acceptedFallbackRevisionId").and_then(Value::as_str)!=Some(output.id.as_str()) {
-                    return Err(ApiError::new("source_confirmation_required","onboarding","整理尚未完成，请重试整理，或核对并确认当前识别原文后继续"));
+                    return Err(ApiError::new("source_confirmation_required","onboarding","请重试整理，或核对并确认当前结果后继续"));
                 }
                 if !next.completed_lessons.contains(&lesson) { next.completed_lessons.push(lesson); }
+                // Older clients save the step separately. New clients can commit
+                // the accepted lesson and its destination with one version check.
+                if let Some(target) = payload.get("nextStep") {
+                    next.step = match parse::<OnboardingStep>(target.clone())? {
+                        OnboardingStep::Document if lesson == OnboardingLesson::Chat => OnboardingStep::Document,
+                        OnboardingStep::Ready => OnboardingStep::Ready,
+                        _ => return Err(ApiError::new("invalid_step", "onboarding", "请选择下一项练习或完成引导")),
+                    };
+                }
             }
             "onboarding.dismiss" => next.auto_show = false,
             "onboarding.finish" => {
-                if ![OnboardingLesson::Chat, OnboardingLesson::Document].iter().all(|lesson|next.completed_lessons.contains(lesson)) {
-                    return Err(ApiError::new("practice_required", "onboarding", "完成两次真实口述练习后即可结束引导，也可以选择稍后继续"));
-                }
                 next.auto_show = false;
                 next.completed_at = Some(now());
                 next.step = OnboardingStep::Ready;
             }
             _ => return Err(ApiError::new("invalid_command", "onboarding", "无效的引导操作")),
         }
+        if next.step == OnboardingStep::Ready && !next.has_required_practice() && name != "onboarding.dismiss" {
+            return Err(ApiError::new("practice_required", "onboarding", "请先完成智能整理的真实口述练习"));
+        }
+        let step = next.step;
         self.db_write(DbCommand::SaveOnboarding { progress:next, expected_version:expected }, self.operation_guard(), DbPriority::Normal).await?;
-        if matches!(name, "onboarding.dismiss" | "onboarding.finish") {
-            self.inner.lock().unwrap().onboarding.active = false;
+        {
+            let mut i = self.inner.lock().unwrap();
+            let leaving = matches!(name, "onboarding.dismiss" | "onboarding.finish");
+            if leaving { i.onboarding.active = false; }
+            if leaving || previous_step != step {
+                i.onboarding.hotkey_since = Some(Instant::now());
+                if step == OnboardingStep::Shortcut { i.onboarding.shortcut_presses = 0; }
+            }
         }
         Ok(self.onboarding_view())
     }

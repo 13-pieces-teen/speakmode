@@ -60,6 +60,9 @@ pub struct WritingReceipt {
 
 pub fn selected_scene(mode: &ModeSnapshot) -> Option<AppWritingScene> {
     match mode.mode_id.as_str() {
+        // Explicit output instructions use the general profile. A host hint
+        // must not grant email-only omissions or opt into a specialized profile.
+        "checklist" | "ai_task" => Some(AppWritingScene::General),
         "chat"=>Some(AppWritingScene::Chat), "document"=>Some(AppWritingScene::Document),
         "email"=>Some(AppWritingScene::Email), "technical"=>Some(AppWritingScene::Technical), _=>None,
     }

@@ -49,8 +49,9 @@ def main():
             try:
                 page.goto(args.url + ('/?window=recorder' if state != 'history' else '/'), wait_until='networkidle')
                 if state == 'history':
-                    expect(page.locator('.latest-title-row .mode-badge')).to_have_text('识别稿' if fallback else '结构')
+                    expect(page.locator('.latest-metadata .mode-badge')).to_have_text('识别稿' if fallback else '结构')
                     page.get_by_role('button', name='查看与调整', exact=True).click()
+                    page.get_by_role('button', name='版本与操作', exact=True).click()
                     expect(page.locator('.history-tools .mode-badge')).to_have_text('识别稿' if fallback else '结构')
                 else:
                     expect(page.get_by_role('button', name='打开主面板', exact=True)).to_have_count(0)

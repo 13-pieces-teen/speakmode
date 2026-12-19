@@ -23,6 +23,14 @@ const ModesPage=lazy(()=>import('./pages/ModesPage').then(m=>({default:m.ModesPa
 const DictionaryPage=lazy(()=>import('./pages/DictionaryPage').then(m=>({default:m.DictionaryPage})));
 const PersonalizationPage=lazy(()=>import('./pages/PersonalizationPage').then(m=>({default:m.PersonalizationPage})));
 const OnboardingFlow=lazy(()=>import('./onboarding/OnboardingFlow').then(m=>({default:m.OnboardingFlow})));
+const guideHints={
+ welcome:'看看同一句话怎样写成清单、邮件或 AI 任务。',
+ setup:'选择麦克风并保存服务配置，就能试着说一句。',
+ shortcut:'试一下录音快捷键，也可以直接用按钮练习。',
+ chat:'说一句话，对照识别原文和整理结果。',
+ document:'试着把几件事列成清单，或跳过这次练习。',
+ ready:'查看日常输入方式，完成引导。',
+};
 const loading=<p className="environment-banner" role="status">正在加载…</p>;
 export function App(){
  return <NavigationGuardProvider><AppContent/></NavigationGuardProvider>;
@@ -31,6 +39,8 @@ function AppContent(){
  const desktop=useDesktop(),dictations=useDictations(),modes=useModes(),navigation=useNavigationGuard();
  const [view,setView]=useState<View>('home'),[selectedId,setSelectedId]=useState<string|null>(null),[modeOrigin,setModeOrigin]=useState<'home'|'settings'>('home'),[modeDirty,setModeDirty]=useState(false),[pendingView,setPendingView]=useState<Destination|null>(null),[error,setError]=useState('');
  const [settingsSection,setSettingsSection]=useState<SettingsPageProps['initialSection']>();
+ const [rewriteRequest,setRewriteRequest]=useState<{id:string;mode:Mode;token:string}|null>(null);
+ const onRewriteHandled=useCallback((token:string)=>setRewriteRequest(request=>request?.token===token?null:request),[]);
  const [starting,setStarting]=useState(false);
  const preferences=fromNativePreferences(desktop.preferences);
  const autoOpened=useRef(false);
@@ -38,7 +48,7 @@ function AppContent(){
  const handledResult=useRef<string|null>(null),pendingResult=useRef<string|null>(null);
  const openRecord=useCallback((id:string)=>{
   if(view==='modes'&&modeDirty){pendingResult.current=id;setPendingView('history');return;}
-  navigation.request(()=>{setSelectedId(id);setView('history');});
+  navigation.request(()=>{setRewriteRequest(null);setSelectedId(id);setView('history');});
  },[view,modeDirty,navigation.request]);
  useEffect(()=>{
   const request=desktop.mainResultRequest;
@@ -73,7 +83,7 @@ function AppContent(){
   void desktop.command('session.start').catch(showError).finally(()=>setStarting(false));
  }
  function commitNavigation(next:Destination){
-  setModeDirty(false);setPendingView(null);
+  setRewriteRequest(null);setModeDirty(false);setPendingView(null);
   if(next==='provider'||next==='recording'||next==='output'||next==='updates'||next==='general'){
    setSettingsSection(next);setView('settings');return;
   }
@@ -102,18 +112,20 @@ function AppContent(){
   {(error||desktop.error)&&<div role="alert" className="environment-banner environment-error"><p>{error||desktop.error}</p><Button variant="soft" color="gray" onClick={()=>{setError('');void desktop.refresh();}}>重新读取</Button></div>}
   {desktop.available&&<SessionRecovery onOpen={openRecord} panelRef={recoveryPanel}/>}
   {desktop.available&&<RetainedRecovery/>}
-  {view==='home'&&desktop.onboarding&&!desktop.onboarding.progress.completedAt&&<div className="environment-banner"><div><strong>用两次口述，熟悉 SpeakMode</strong><p>设置服务、测试快捷键，在聊天与文档场景中练习。</p></div><Button variant="soft" onClick={openOnboarding}>{desktop.onboarding.progress.step==='welcome'?'开始使用引导':'继续使用引导'}</Button></div>}
+  {view==='home'&&desktop.onboarding&&!desktop.onboarding.progress.completedAt&&<div className="environment-banner"><div><strong>上手 SpeakMode</strong><p>{guideHints[desktop.onboarding.progress.step]}</p></div><Button variant="soft" onClick={openOnboarding}>{desktop.onboarding.progress.step==='welcome'?'开始使用引导':'继续使用引导'}</Button></div>}
   <Suspense fallback={loading}>
-  {view==='home'&&<HomePage preferences={preferences} records={homeRecords} defaultMode={modes.defaultMode} onDefaultModeChange={updateDefault} onOpen={openRecord} onHistory={date=>{
+  {view==='home'&&<HomePage preferences={preferences} records={homeRecords} onRewrite={(id,mode)=>navigation.request(()=>{
+    setRewriteRequest({id,mode,token:crypto.randomUUID()});setSelectedId(id);setView('history');
+  })} onOpen={openRecord} onHistory={date=>{
     // The History page owns the dated request's error and retry controls.
     if(date)void desktop.searchHistory('',{fromDate:date,throughDate:date}).catch(()=>{});
     navigate('history');
   }} onSettings={navigate} onDictionary={()=>navigate('dictionary')} onPersonalization={()=>navigate('personalization')} onManageModes={()=>manageModes('home')}/>}
-  {view==='history'&&<HistoryPage selectedId={selectedId} onSelect={setSelectedId} onPreferences={()=>navigate('general')}/>}
+  {view==='history'&&<HistoryPage rewriteRequest={rewriteRequest} onRewriteHandled={onRewriteHandled} selectedId={selectedId} onSelect={setSelectedId} onPreferences={()=>navigate('general')}/>}
   {view==='dictionary'&&<DictionaryPage/>}
   {view==='personalization'&&<PersonalizationPage onProvider={()=>navigate('provider')} onDictionary={()=>navigate('dictionary')} onSettings={()=>navigate('output')}/>}
   {view==='settings'&&<SettingsPage initialSection={settingsSection} preferences={preferences} onPreferencesChange={updatePreferences} defaultMode={modes.defaultMode} onDefaultModeChange={updateDefault} onManageModes={()=>manageModes('settings')} onOnboarding={openOnboarding}/>}
-  {view==='modes'&&<ModesPage records={dictations.records.filter(r=>r.detail)} origin={modeOrigin==='home'?'首页':'设置'} onBack={()=>navigate(modeOrigin)} onDirtyChange={setModeDirty} leaving={pendingView!==null} onKeepEditing={()=>{setPendingView(null);pendingResult.current=null;}} onDiscardAndLeave={()=>pendingView&&commitNavigation(pendingView)}/>}
+  {view==='modes'&&<ModesPage onShortcutSettings={()=>navigate('recording')} records={dictations.records.filter(r=>r.detail)} origin={modeOrigin==='home'?'首页':'设置'} onBack={()=>navigate(modeOrigin)} onDirtyChange={setModeDirty} leaving={pendingView!==null} onKeepEditing={()=>{setPendingView(null);pendingResult.current=null;}} onDiscardAndLeave={()=>pendingView&&commitNavigation(pendingView)}/>}
   </Suspense>
  </AppShell>;
 }

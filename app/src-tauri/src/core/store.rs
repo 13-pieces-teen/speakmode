@@ -281,6 +281,8 @@ impl Store {
         if !matches!(next.language.as_str(), "auto" | "zh" | "en") { return Err(invalid("unsupported recognition language")); }
         if next.shortcut.is_empty() || next.shortcut.len()>128 || !next.shortcut.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c,'_'|'+'|'-')) { return Err(invalid("invalid canonical shortcut")); }
         self.mode_snapshot(&next.default_mode_id, None)?;
+        next.validate_command_shortcuts().map_err(invalid)?;
+        for mode_id in next.command_shortcuts.values() { self.mode_snapshot(mode_id, None)?; }
         next.version = expected_version.checked_add(1).ok_or_else(|| invalid("version overflow"))?;
         let guard=self.commit_guard.clone();let tx=CheckedTransaction::new(&mut self.connection,self.health.clone())?;
         let changed=tx.execute("UPDATE preferences SET version=?1,data=?2 WHERE singleton=1 AND version=?3",params![i64_checked(next.version)?,json(&next)?,i64_checked(expected_version)?])?;
@@ -431,12 +433,15 @@ impl Store {
         if name.chars().count()==0 || name.chars().count()>40 || name.chars().any(char::is_control) { return Err(invalid("Mode name needs 1–40 printable characters")); }
         if rules.is_empty() || rules.chars().count()>4000 { return Err(invalid("Mode rules need 1–4000 characters")); }
         let normalized = folded(&name);
-        let reserved=["auto","automatic","light","structure","自动","轻整理","结构","chat","document","email","technical","聊天消息","文档写作","邮件沟通","技术沟通"].iter().any(|reserved| folded(reserved)==normalized);
-        let retained_personal_name=draft.id.as_ref().filter(|id|!builtin_modes().iter().any(|mode|&mode.id==*id))
+        // Display aliases must not change the persisted names of old mode snapshots.
+        let builtins=builtin_modes();
+        let reserved=builtins.iter().any(|mode| folded(&mode.id)==normalized || folded(&mode.name)==normalized)
+            || ["automatic","智能整理","写成邮件"].iter().any(|alias| folded(alias)==normalized);
+        let retained_personal_name=draft.id.as_ref().filter(|id|!builtins.iter().any(|mode|&mode.id==*id))
             .and_then(|id|self.mode_snapshot(id,None).ok()).is_some_and(|current|folded(&current.name)==normalized);
         if reserved && !retained_personal_name { return Err(invalid("Mode name conflicts with a built-in Mode")); }
         let mode_id = draft.id.clone().unwrap_or_else(id);
-        if builtin_modes().iter().any(|m|m.id==mode_id) { return Err(invalid("built-in Modes cannot be modified")); }
+        if builtins.iter().any(|m|m.id==mode_id) { return Err(invalid("built-in Modes cannot be modified")); }
         let current: Option<u64> = self.connection.query_row("SELECT current_revision FROM modes WHERE id=?1 AND deleted=0", [&mode_id], |r|r.get(0)).optional()?;
         let revision = match (draft.id.is_some(),current,draft.expected_revision) {
             (false,None,None) => 1,
@@ -467,8 +472,11 @@ impl Store {
         let tx = CheckedTransaction::new(&mut self.connection,self.health.clone())?;
         let changed=tx.execute("UPDATE modes SET deleted=1 WHERE id=?1 AND current_revision=?2 AND deleted=0",params![mode_id,i64_checked(expected_revision)?])?;
         if changed!=1 {return Err(StoreError::Conflict{current:"Mode changed during delete".into()});}
-        if prefs.default_mode_id==mode_id {
-            prefs.default_mode_id="auto".into(); prefs.version=prefs.version.checked_add(1).ok_or_else(||invalid("version overflow"))?;
+        let shortcuts_before = prefs.command_shortcuts.len();
+        prefs.command_shortcuts.retain(|_, id| id != mode_id);
+        if prefs.default_mode_id==mode_id || prefs.command_shortcuts.len() != shortcuts_before {
+            if prefs.default_mode_id==mode_id { prefs.default_mode_id="auto".into(); }
+            prefs.version=prefs.version.checked_add(1).ok_or_else(||invalid("version overflow"))?;
             tx.execute("UPDATE preferences SET version=?1,data=?2 WHERE singleton=1",params![i64_checked(prefs.version)?,json(&prefs)?])?;
         }
         tx.commit_guarded(guard.as_deref(),CommitKind::Revision,||{})?;
@@ -918,6 +926,16 @@ fn json_string(s:&str) -> String { serde_json::to_string(s).expect("serializing 
 fn builtin_modes() -> Vec<ModeRecord> {
     vec![
         ModeRecord{id:"auto".into(),name:"自动".into(),base_mode:BaseMode::Auto,rules:"".into(),revision:1,builtin:true},
+        ModeRecord {
+            id:"checklist".into(), name:"列成清单".into(), base_mode:BaseMode::Structure,
+            rules:"按口述的先后顺序列出独立事项或步骤，每项单独换行，以短横线开头。补充、条件、例外和否定跟随对应事项，保留完成状态和不确定性。不把背景改成待办，不补写负责人、日期或步骤。".into(),
+            revision:1, builtin:true,
+        },
+        ModeRecord {
+            id:"ai_task".into(), name:"给 AI 的任务".into(), base_mode:BaseMode::Structure,
+            rules:"把口述整理成可直接交给 AI 的任务说明。按背景、任务、约束、预期输出归组，只写口述中有的内容，逐项换行，用短横线和对应的行内标签标明类别。保留问题、条件、否定、先后关系和原有细节。不补写角色、方案或要求，不回答问题或执行任务。".into(),
+            revision:1, builtin:true,
+        },
         ModeRecord{id:"chat".into(),name:"聊天消息".into(),base_mode:BaseMode::Auto,rules:"".into(),revision:1,builtin:true},
         ModeRecord{id:"document".into(),name:"文档写作".into(),base_mode:BaseMode::Auto,rules:"".into(),revision:1,builtin:true},
         ModeRecord{id:"email".into(),name:"邮件沟通".into(),base_mode:BaseMode::Auto,rules:"".into(),revision:1,builtin:true},

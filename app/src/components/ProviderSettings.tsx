@@ -59,6 +59,7 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
   const [draftVersion, setDraftVersion] = useState(provider.config.version);
   const [dirty, setDirty] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [focusAfterSave, setFocusAfterSave] = useState(false);
   const dirtyRef = useRef(false);
   // Secrets are never read back and cannot move with an edited provider/account scope.
   const [secrets, setSecrets] = useState(EMPTY_SECRETS);
@@ -97,7 +98,10 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
     if (!available || pendingRef.current) return;
     pendingRef.current = true; setPending(kind); setNotice(''); setError('');
     setFeedbackTarget(kind === 'config' ? 'config' : kind.endsWith(':asr') ? 'asr' : 'rewrite');
-    try { await action(); await refresh(); setNotice(message); }
+    try {
+      await action(); await refresh(); setNotice(message);
+      if (compact && (kind === 'config' || kind.startsWith('key:'))) setFocusAfterSave(true);
+    }
     catch (cause) {
       // Credential failures stay generic so neither a request nor a secret reaches the UI.
       setError(kind === 'config' ? errorMessage(cause) : kind.startsWith('key:')
@@ -165,8 +169,14 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
     }, '已删除当前账号范围保存的 API Key。再次使用前需要重新配置。');
   }
 
-  function focusKey() {
-    const target = keyGroups.find(group => !group.configured)?.stage ?? 'asr';
+  const missingKey = keyGroups.find(group => !group.configured)?.stage;
+  useEffect(() => {
+    if (!focusAfterSave || pending) return;
+    setFocusAfterSave(false);
+    if (missingKey && !keyDisabled) focusKey(missingKey);
+  }, [focusAfterSave, pending, missingKey, keyDisabled]);
+
+  function focusKey(target: Stage) {
     const input = document.getElementById(target === 'asr' ? 'provider-api-key' : 'provider-rewrite-api-key');
     input?.scrollIntoView({ block: 'center' });
     input?.focus({ preventScroll: true });
@@ -177,21 +187,26 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
   </div>;
 
   return <SettingsSection id={compact ? undefined : 'settings-provider'} title="云端服务（BYOK）" icon={<LockClosedIcon />}>
-    {!compact && <p className="settings-provider-intro">语音识别和文字整理可使用不同供应商。识别服务接收音频，整理服务接收识别文字和场合规则。Key 仅保存在系统凭据保管库。</p>}
-    <div className="settings-provider-status" aria-live="polite">
-      <ConfigurationStatus saved={available ? configSaved : undefined}>配置：{!available ? '仅桌面可查询' : configSaved ? '已保存' : '未完成'}</ConfigurationStatus>
-      <ConfigurationStatus saved={available ? asrKey : undefined}>识别 Key：{available ? statusLabel(asrKey) : '仅桌面可查询'}</ConfigurationStatus>
-      <ConfigurationStatus saved={available ? rewriteKey : undefined}>整理 Key：{available ? statusLabel(rewriteKey) : '仅桌面可查询'}</ConfigurationStatus>
-      <span>服务连接：尚未验证</span>
-      {available && !compact && <span className="settings-provider-model">已保存的整理模型：{savedRewrite?.label ?? saved.rewriteModel}</span>}
-    </div>
-    <div className="settings-provider-next">
-      <p className="settings-control-hint">{compact || !configSaved || dirty ? '选择服务并保存配置，再填写各自的 Key。连接将在口述时验证。' : '保存配置与 Key 后，用一次口述验证连接、账号权限和模型可用性。配置更改用于下一次口述。'}</p>
-      {!compact && !keyDisabled && <Button type="button" size="1" variant="soft" color="gray" onClick={focusKey}>
-        {asrKey && rewriteKey ? '管理 API Key' : '填写 API Key'}<ArrowDownIcon aria-hidden="true" />
-      </Button>}
-    </div>
-    {compact && <Button type="button" variant="ghost" size="1" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>{advanced ? '收起高级配置' : '模型与业务空间 · 高级配置'}</Button>}
+    {!compact && <>
+      <p className="settings-provider-intro">语音识别和文字整理可使用不同供应商。识别服务接收音频，整理服务接收识别文字和整理要求。Key 仅保存在系统凭据保管库。</p>
+      <div className="settings-provider-status" aria-live="polite">
+        <ConfigurationStatus saved={available ? configSaved : undefined}>配置：{!available ? '仅桌面可查询' : configSaved ? '已保存' : '未完成'}</ConfigurationStatus>
+        <ConfigurationStatus saved={available ? asrKey : undefined}>识别 Key：{available ? statusLabel(asrKey) : '仅桌面可查询'}</ConfigurationStatus>
+        <ConfigurationStatus saved={available ? rewriteKey : undefined}>整理 Key：{available ? statusLabel(rewriteKey) : '仅桌面可查询'}</ConfigurationStatus>
+        <span>服务连接：尚未验证</span>
+        {available && <span className="settings-provider-model">已保存的整理模型：{savedRewrite?.label ?? saved.rewriteModel}</span>}
+      </div>
+      <div className="settings-provider-next">
+        <p className="settings-control-hint">{!configSaved || dirty ? '选择服务并保存配置，再填写各自的 Key。连接将在口述时验证。' : '保存配置与 Key 后，用一次口述验证连接、账号权限和模型可用性。配置更改用于下一次口述。'}</p>
+        {!keyDisabled && <Button type="button" size="1" variant="soft" color="gray" onClick={() => focusKey(missingKey ?? 'asr')}>
+          {asrKey && rewriteKey ? '管理 API Key' : '填写 API Key'}<ArrowDownIcon aria-hidden="true" />
+        </Button>}
+      </div>
+    </>}
+    {compact && <div className="provider-quick-actions">
+      <Button type="button" variant="ghost" size="1" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>{advanced ? '收起高级配置' : '模型与业务空间'}</Button>
+      {!keyDisabled && missingKey && <Button type="button" size="1" variant="ghost" onClick={() => focusKey(missingKey)}>填写 API Key<ArrowDownIcon aria-hidden="true"/></Button>}
+    </div>}
     {provider.message && <p className="settings-inline-note">{provider.message}</p>}
 
     <form onSubmit={event => {event.preventDefault();void saveConfig();}}>
@@ -222,7 +237,7 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
           <p className="settings-control-hint" id="provider-asr-capability">{!selectedAsr?.implemented ? '请选择已接入的识别模型。' : draft.provider === 'google' ? '结束录音后转写；保留识别原文，随后交给你选择的整理服务。' : selectedAsr.dictionarySupport === 'vocabularyAndContext' ? '支持词典热词与词汇上下文。会使用你保存的词条，效果因词语与发音而异。' : '使用实时识别链路；词典通过旧接口传入，效果因词语与发音而异。'}</p>
         </div>
       </SettingRow>}
-      <SettingRow title="文字整理供应商" description="整理口语、保留原意，并按当前场合排版。" htmlFor="provider-rewrite-provider">
+      <SettingRow title="文字整理供应商" description="整理口语、保留原意，并按本次指令排版。" htmlFor="provider-rewrite-provider">
         <Select.Root value={draft.rewriteProvider || UNSELECTED} disabled={disabled || !catalogReady} onValueChange={value => {
           const model = catalog.find(item => item.id === value)?.rewrite.find(item => item.implemented);
           edit({rewriteProvider:value,rewriteModel:model?.id ?? '',rewriteEndpoint:null});
@@ -272,15 +287,17 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
           aria-describedby="provider-workspace-description" placeholder="默认业务空间" autoComplete="off" spellCheck={false} maxLength={80}/>
       </SettingRow>}
       {staleDraft && <p className="settings-inline-note">已保存配置发生变化。当前编辑内容仍保留；请重新载入后再修改，避免覆盖其他更改。</p>}
-      <div className="settings-provider-actions">
-        <span className="settings-control-hint">{catalogReady ? modelsCompatible && regionValid ? '保存后仍需实际连接验证。' : '请完成所选服务的模型、地址与账号地域配置。' : available ? '正在读取模型兼容清单。' : '模型清单仅在桌面应用中可用。'}</span>
+      {(!compact || dirty || !configSaved) && <div className="settings-provider-actions">
+        <span className="settings-control-hint">{compact && !regionValid ? '选择 API Key 所属的账号地域。'
+          : compact && modelsCompatible && regionValid ? '保存后可填写 API Key。'
+          : catalogReady ? modelsCompatible && regionValid ? '保存后仍需实际连接验证。' : '请完成所选服务的模型、地址与账号地域配置。' : available ? '正在读取模型兼容清单。' : '模型清单仅在桌面应用中可用。'}</span>
         {dirty && <Button type="button" variant="ghost" color="gray" disabled={disabled} onClick={reloadConfig}>重新载入</Button>}
         <Button type="submit" size="2" disabled={disabled || !dirty || !regionValid || !modelsCompatible || staleDraft}>{pending === 'config' ? '正在保存…' : '保存服务配置'}</Button>
-      </div>
+      </div>}
       {feedbackTarget === 'config' && feedback}
     </form>
 
-    {keyGroups.map(group => {
+    {(!compact || (configSaved && !dirty)) && keyGroups.map(group => {
       const inputId = group.stage === 'asr' ? 'provider-api-key' : 'provider-rewrite-api-key';
       const secret = secrets[group.stage].scope === accountScope(saved,group.stage) ? secrets[group.stage].value : '';
       const scope = group.id === 'aliyun' ? `${saved.region === 'beijing' ? '中国内地（北京）' : saved.region === 'singapore' ? '国际（新加坡）' : '尚未保存地域'} / ${saved.workspace || '默认业务空间'}` : group.id === 'custom' ? saved.rewriteEndpoint || '尚未保存服务地址' : labelFor(group.id);
@@ -294,7 +311,9 @@ export function ProviderSettings({onDraftStateChange,compact=false}:{compact?:bo
             {(dirty || !configSaved) && <p className="settings-control-hint">请先保存上方服务配置，再保存或删除对应账号的 Key。</p>}
             <div className="settings-key-actions">
               <Button type="submit" size="2" disabled={keyDisabled || !secret.trim()}>{pending === `key:${group.stage}` ? '正在保存…' : '保存 API Key'}</Button>
-              <Button type="button" size="2" variant="ghost" color="gray" disabled={keyDisabled || group.configured === false} onClick={() => void deleteKey(group.stage,group.id)}>{pending === `delete:${group.stage}` ? '正在删除…' : '删除已保存的 Key'}</Button>
+              {compact && secret && <Button type="button" size="2" variant="ghost" color="gray" disabled={keyDisabled}
+                onClick={() => setSecrets(current => ({...current,[group.stage]:{value:'',scope:''}}))}>清空输入</Button>}
+              {(!compact || group.configured) && <Button type="button" size="2" variant="ghost" color="gray" disabled={keyDisabled || group.configured === false} onClick={() => void deleteKey(group.stage,group.id)}>{pending === `delete:${group.stage}` ? '正在删除…' : '删除已保存的 Key'}</Button>}
             </div>
             {feedbackTarget === group.stage && feedback}
           </div>

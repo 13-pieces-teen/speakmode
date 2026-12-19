@@ -61,7 +61,7 @@ export function AppWritingSettings({ value, disabled, feedback, onChange }: Prop
       </select>
     </SettingRow>
     <SettingRow title="输入位置感知" htmlFor="input-context-enabled" feedback={feedbackFor === 'inputContextEnabled' && feedback}
-      description="将当前输入框附近的文字与选中文字交给已配置的云端整理模型，帮助判断场合、术语和续写语气。默认关闭。">
+      description="将当前输入框附近的文字与选中文字交给已配置的云端整理模型，帮助理解用途、术语和续写语气。默认关闭。">
       <Switch id="input-context-enabled" checked={value.inputContextEnabled} disabled={disabled} aria-describedby="input-context-enabled-description input-context-privacy"
         onCheckedChange={inputContextEnabled=>handle(change('inputContextEnabled', inputContextEnabled))}/>
     </SettingRow>
@@ -82,15 +82,15 @@ export function AppWritingSettings({ value, disabled, feedback, onChange }: Prop
       <p id="input-context-exclusion-error" className="settings-error" role="alert">{exclusionError}</p>
       {feedbackFor === 'excludedApplications' && feedback}
     </details>
-    <SettingRow title="自动匹配应用场合" htmlFor="app-writing-enabled" feedback={feedbackFor === 'enabled' && feedback}
-      description="自动场合会参考应用类型。手动选择的场合和自定义规则优先。">
+    <SettingRow title="按应用调整写法" htmlFor="app-writing-enabled" feedback={feedbackFor === 'enabled' && feedback}
+      description="智能整理会参考应用类型。明确选择的指令优先。">
       <Switch id="app-writing-enabled" checked={value.enabled} disabled={disabled}
         aria-describedby="app-writing-enabled-description app-writing-privacy"
         onCheckedChange={enabled => handle(change('enabled', enabled))} />
     </SettingRow>
     <p id="app-writing-privacy" className="settings-control-hint">应用匹配只使用程序名。输入位置感知单独控制是否读取附近文字；偏好更改用于下一次口述。</p>
     {value.enabled && <div className="app-writing-preferences">
-      <p className="settings-control-hint">常见聊天应用、Word 和代码编辑器会自动匹配。浏览器使用通用场合；开启输入位置感知后，可用的输入框上下文帮助区分聊天与文档。</p>
+      <p className="settings-control-hint">常见聊天应用、Word 和代码编辑器会自动匹配。浏览器默认按口述内容判断；开启输入位置感知后，可用的输入框上下文帮助区分聊天与文档。</p>
       {value.overrides.length > 0 && <ul className="app-writing-list" aria-label="应用表达偏好">
         {value.overrides.map(item => <li key={item.application}>
           <span className="app-writing-app"><strong>{applicationLabel(item.application)}</strong><small>{item.application}</small></span>

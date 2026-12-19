@@ -1,4 +1,4 @@
-"""Production scene UI with isolated synthetic IPC; no native capture or cloud quality claim."""
+"""Production shortcut and legacy scene UI with isolated synthetic IPC; no native capture or cloud quality claim."""
 import hashlib
 import importlib.util
 import json
@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('candidate_qa', ROOT / 'scripts/candidate-review-browser-qa.py')
 qa = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(qa)
-SCENES = [('auto', '自动'), ('chat', '聊天消息'), ('document', '文档写作'), ('email', '邮件沟通'), ('technical', '技术沟通')]
+COMMANDS = [('auto', '智能整理'), ('checklist', '列成清单'), ('email', '写成邮件'), ('ai_task', '给 AI 的任务')]
+LEGACY = [('chat', '聊天消息'), ('document', '文档写作'), ('technical', '技术沟通')]
 
 
 def fixture(legacy=False, recorder=False, personal_collision=False):
@@ -22,7 +23,7 @@ def fixture(legacy=False, recorder=False, personal_collision=False):
     snap['preferences']['defaultModeId'] = 'light' if legacy else 'auto'
     # Deliberately omit new fields: existing preference payloads must get defaults.
     snap['preferences']['appWriting'] = {'enabled': True, 'overrides': []}
-    snap['modes'] = [dict(id=key, name=name, baseMode='auto', rules='', revision=1, builtin=True) for key, name in SCENES]
+    snap['modes'] = [dict(id=key, name=name, baseMode='auto', rules='', revision=1, builtin=True) for key, name in COMMANDS + LEGACY]
     snap['modes'] += [dict(id='light', name='轻整理', baseMode='light', rules='', revision=1, builtin=True), dict(id='structure', name='结构', baseMode='structure', rules='', revision=1, builtin=True)]
     snap['modes'].append(dict(id='synthetic-custom', name='邮件沟通' if personal_collision else '项目周报', baseMode='structure', rules='只组织已经说出的项目进展。', revision=3, builtin=False))
     if recorder:
@@ -33,6 +34,7 @@ def fixture(legacy=False, recorder=False, personal_collision=False):
 EXTRA = r"""
 (() => {
  const q=window.__speakmodeQA,old=window.__TAURI_INTERNALS__.invoke,copy=x=>structuredClone(x);
+ q.openTray=generation=>q.channel.onmessage({sequence:++q.fixture.snapshot.sequence,kind:'recorder.openMode',payload:{sessionId:'scene-session',generation}});
  q.emitSession=patch=>{Object.assign(q.fixture.snapshot.session,patch);q.fixture.snapshot.sequence++;q.channel.onmessage({sequence:q.fixture.snapshot.sequence,kind:'session',payload:copy(q.fixture.snapshot.session)});};
  window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
   if(command==='subscribe_state'){q.channel=args.channel;return old(command,args);}
@@ -75,6 +77,7 @@ def run(browser, args, rows, errors, external):
                 r.continue_()
         context.route('**/*', route)
         page = context.new_page()
+        page.set_default_timeout(6000)
         page.on('pageerror', lambda error: errors.append({'case': name, 'error': str(error)}))
         try:
             page.goto(args.url + ('?window=recorder' if recorder else ''), wait_until='networkidle')
@@ -93,16 +96,41 @@ def run(browser, args, rows, errors, external):
             (args.out / (name + '.html')).write_text(page.content(), encoding='utf-8')
             context.close()
 
+    def library(page):
+        page.get_by_role('navigation', name='主导航').get_by_role('button', name='快捷指令', exact=True).click()
+        expect(page.get_by_role('heading', name='快捷指令', exact=True)).to_be_visible()
+
     def catalog(page):
-        choices = page.get_by_role('radiogroup', name='新口述默认场合')
-        expect(choices.get_by_role('radio')).to_have_count(6)
-        for key, name in SCENES[1:]:
-            choices.get_by_role('radio', name=name, exact=False).click()
-            page.wait_for_function('(id)=>window.__speakmodeQA.fixture.snapshot.preferences.defaultModeId===id', arg=key)
+        expect(page.locator('.home-mode-trigger')).to_have_count(0)
+        library(page)
+        source = page.locator('.mode-example-source p')
+        original = source.inner_text()
+        rendered = {}
+        for key, name in COMMANDS:
+            button = page.get_by_role('button', name='预览' + name, exact=True)
+            button.click()
+            expect(button).to_have_attribute('aria-pressed', 'true')
+            expect(source).to_have_text(original)
+            expect(page.locator('.mode-example-output h3')).to_have_text(name)
+            rendered[key] = page.locator('.mode-example-output p').inner_text()
+        assert len(set(rendered.values())) == len(COMMANDS)
+        assert rendered['checklist'].count('- ') == 3 and '- 预期输出' in rendered['ai_task']
+        page.get_by_role('button', name='换个示例', exact=True).click()
+        expect(source).not_to_have_text(original)
+        expect(page.get_by_role('button', name='设为默认')).to_have_count(0)
+        assert not qa.calls(page, 'mode.setDefault') and not qa.calls(page, 'mode.preview')
+        page.screenshot(path=str(args.out/'01-command-library.png'))
+        page.get_by_role('button', name='设置快捷键', exact=True).click()
+        choices = page.get_by_role('combobox', name='新口述默认指令', exact=True)
+        expect(choices).to_contain_text('智能整理')
+        for key, name in COMMANDS[1:] + [('synthetic-custom', '项目周报')]:
+            choices.click()
+            expect(page.get_by_role('option')).to_have_count(5)
+            page.get_by_role('option', name=name, exact=True).click()
+            expect(choices).to_contain_text(name)
             assert qa.calls(page, 'mode.setDefault')[-1]['payload']['modeId'] == key
-        expect(choices).not_to_contain_text('轻整理')
-        return {'fiveScenarioIdsPreserved': True, 'customScenarioAvailable': True}
-    case('01-shared-scene-catalog', catalog)
+        return {'sameInputPreview': rendered, 'noPreviewIpc': True, 'customInstructionAvailable': True}
+    case('01-shared-command-catalog', catalog)
 
     def privacy_language(page):
         settings(page)
@@ -147,7 +175,7 @@ def run(browser, args, rows, errors, external):
         page.get_by_role('button', name='添加偏好', exact=True).click()
         expect(page.get_by_role('combobox', name='Chrome的表达场景', exact=True)).to_have_value('email')
         page.get_by_role('switch', name='输入位置感知', exact=True).click()
-        page.get_by_role('switch', name='自动匹配应用场合', exact=True).click()
+        page.get_by_role('switch', name='按应用调整写法', exact=True).click()
         saved = preferences(page)['appWriting']
         assert saved['enabled'] is False and saved['inputContextEnabled'] is True
         assert saved['overrides'] == [{'application': 'chrome.exe', 'scene': 'email'}]
@@ -155,37 +183,45 @@ def run(browser, args, rows, errors, external):
     case('04-app-override-preserved', override)
 
     def legacy(page):
-        choices = page.get_by_role('radiogroup', name='新口述默认场合')
-        expect(choices.get_by_role('radio', name='轻整理', exact=False)).to_be_checked()
-        before = page.evaluate('JSON.stringify(window.__speakmodeQA.fixture.details[0])')
-        choices.get_by_role('radio', name='文档写作', exact=False).click()
-        expect(choices.get_by_role('radio', name='轻整理', exact=False)).to_have_count(0)
-        assert page.evaluate('JSON.stringify(window.__speakmodeQA.fixture.details[0])') == before
         settings(page)
-        expect(page.get_by_role('combobox', name='新口述默认场合', exact=True)).to_contain_text('文档写作')
+        choices = page.get_by_role('combobox', name='新口述默认指令')
+        expect(choices).to_contain_text('轻整理')
+        before = page.evaluate('JSON.stringify(window.__speakmodeQA.fixture.details[0])')
+        choices.click()
+        page.get_by_role('option', name='智能整理', exact=True).click()
+        expect(choices).to_contain_text('智能整理')
+        choices.click()
+        expect(page.get_by_role('option', name='轻整理')).to_have_count(0)
+        page.keyboard.press('Escape')
+        assert page.evaluate('JSON.stringify(window.__speakmodeQA.fixture.details[0])') == before
         return {'legacyDefaultKeptUntilUserChange': True, 'historyUnchanged': True}
     case('05-legacy-mode-compatibility', legacy, legacy=True)
 
     def custom(page):
-        page.get_by_role('navigation', name='主导航').get_by_role('button', name='场合', exact=True).click()
-        tile = page.locator('.builtin-mode-tile').filter(has=page.get_by_text('文档写作', exact=True))
-        tile.get_by_role('button', name='自定义表达', exact=True).click()
-        expect(page.get_by_role('heading', name='新建自定义场合', exact=True)).to_be_visible()
-        page.get_by_role('textbox', name='名称', exact=True).fill('面试自我介绍')
-        expect(page.get_by_role('textbox', name='整理要求', exact=True)).to_contain_text('连贯的自然段')
-        page.get_by_role('radio', name='自然段', exact=True).check()
-        page.get_by_role('button', name='保存场合', exact=True).click()
-        expect(page.get_by_role('heading', name='使用场合', exact=True)).to_be_visible()
+        library(page)
+        page.get_by_role('button', name='预览写成邮件', exact=True).click()
+        original = page.locator('.mode-example-source p').inner_text()
+        page.get_by_role('button', name='以此新建', exact=True).click()
+        expect(page.get_by_role('heading', name='新建自定义指令', exact=True)).to_be_visible()
+        expect(page.locator('#mode-sample')).to_have_value(original)
+        page.get_by_role('textbox', name='名称', exact=True).fill('项目进展邮件')
+        rules = page.get_by_role('textbox', name='整理要求', exact=True).input_value()
+        assert '邮件正文' in rules
+        expect(page.get_by_role('radio', name='自然段', exact=True)).to_be_checked()
+        page.get_by_role('button', name='返回快捷指令', exact=True).click()
+        page.get_by_role('button', name='继续编辑', exact=True).click()
+        page.get_by_role('button', name='保存指令', exact=True).click()
+        expect(page.get_by_role('heading', name='快捷指令', exact=True)).to_be_visible()
         payload = qa.calls(page, 'mode.save')[-1]['payload']['draft']
-        assert payload['baseMode'] == 'light' and payload['name'] == '面试自我介绍'
-        assert '连贯的自然段' in payload['rules']
-        return {'customSceneRules': True, 'organizationPreferencePreservesNativeBase': True}
-    case('06-custom-scene-creation', custom)
+        assert payload['baseMode'] == 'light' and payload['name'] == '项目进展邮件'
+        assert payload['rules'] == rules and not qa.calls(page, 'mode.setDefault')
+        return {'savedTemplateRules': True, 'sampleCarriedOver': True, 'unsavedGuard': True}
+    case('06-custom-command-creation', custom)
 
     def history(page):
         page.get_by_role('button', name='查看与调整', exact=True).click()
-        page.get_by_role('button', name='换种整理', exact=True).click()
-        page.get_by_role('radiogroup', name='本条候选的使用场合').get_by_role('radio', name='邮件沟通', exact=False).click()
+        page.get_by_role('button', name='快捷改写', exact=True).click()
+        page.get_by_role('radiogroup', name='本条改写指令').get_by_role('radio', name='写成邮件', exact=False).click()
         expect(page.get_by_role('combobox', name='本条成稿语言', exact=True)).to_be_visible()
         page.get_by_role('button', name='生成候选', exact=True).click()
         expect(page.get_by_role('heading', name='新候选', exact=True)).to_be_visible()
@@ -195,34 +231,43 @@ def run(browser, args, rows, errors, external):
     case('07-history-scene-candidate', history)
 
     def recorder_choice(page):
-        trigger = page.get_by_role('button', name='本次场合：自动 · 文档 · 英文', exact=True)
-        expect(trigger).to_be_visible()
-        assert trigger.locator('span').evaluate('e=>e.scrollWidth<=e.clientWidth'), 'Current scene/language label is clipped'
-        trigger.click()
-        options = page.get_by_role('group', name='本次使用场合', exact=True)
-        expect(options.get_by_role('button')).to_have_count(6)
-        options.get_by_role('button', name='邮件沟通', exact=True).click()
+        expect(page.get_by_text('正在聆听', exact=True)).to_be_visible()
+        menu = page.get_by_role('menu', name='选择本次指令', exact=True)
+        expect(menu).to_have_count(0)
+        page.evaluate('window.__speakmodeQA.openTray(7)')
+        expect(menu).to_be_visible()
+        expect(menu.get_by_role('menuitemradio')).to_have_count(5)
+        expect(menu.get_by_role('menuitemradio', name='智能整理')).to_be_checked()
+        menu.get_by_role('menuitemradio', name='写成邮件', exact=True).click()
+        expect(menu).to_have_count(0)
         payload = qa.calls(page, 'session.selectMode')[-1]['payload']
         assert payload['modeId'] == 'email' and payload['expectedGeneration'] == 7 and payload['revision'] == 1
-        assert page.evaluate('window.__speakmodeQA.fixture.snapshot.session.modeSnapshot.baseMode') == 'auto'
-        expect(page.get_by_role('button', name='本次场合：邮件沟通 · 英文', exact=True)).to_be_visible()
-        return {'sameSceneCatalog': True, 'sessionIdentityPreserved': True, 'reportedLanguageShown': True}
-    case('08-recorder-scene-selection', recorder_choice, 440, 420, recorder=True)
+        assert preferences(page)['defaultModeId'] == 'auto' and not qa.calls(page, 'mode.setDefault')
+        page.evaluate('window.__speakmodeQA.openTray(7)')
+        expect(menu.get_by_role('menuitemradio', name='写成邮件')).to_be_checked()
+        return {'menuTriggeredByTray': True, 'sessionIdentityPreserved': True, 'defaultUnchanged': True}
+    case('08-recorder-tray-selection', recorder_choice, 440, 420, recorder=True)
 
     def status(page):
-        expect(page.get_by_text('已获取当前输入框上下文', exact=True)).to_be_visible()
+        expect(page.get_by_text('正在聆听', exact=True)).to_be_visible()
+        page.evaluate('window.__speakmodeQA.openTray(7)')
+        menu = page.get_by_role('menu', name='选择本次指令')
+        expect(menu).to_be_visible()
         page.evaluate("window.__speakmodeQA.emitSession({state:'rewriting',writingScene:'email'})")
-        expect(page.get_by_text('邮件整理', exact=True)).to_be_visible()
+        expect(page.get_by_text('正在整理', exact=True)).to_be_visible()
+        expect(menu).to_have_count(0)
         page.evaluate("window.__speakmodeQA.emitSession({state:'ready',rewriteFallback:'meaningRisk',workerReleased:true,writingScene:null})")
-        expect(page.get_by_text('已获取当前输入框上下文', exact=True)).to_have_count(0)
-        expect(page.get_by_role('button', name='本次场合：自动', exact=True)).to_be_visible()
-        return {'availableStatusBoundToSession': True, 'fallbackClearsSceneContextClaim': True}
-    case('09-recorder-context-status', status, 440, 420, recorder=True)
+        expect(page.get_by_text('识别原文已保留', exact=True)).to_be_visible()
+        expect(menu).to_have_count(0)
+        assert not qa.calls(page, 'session.selectMode')
+        return {'menuClosedOnStop': True, 'fallbackPreservesOriginal': True}
+    case('09-recorder-stop-clears-menu', status, 440, 420, recorder=True)
 
     def reference(page):
         page.get_by_role('button', name='查看与调整', exact=True).click()
+        page.get_by_role('button', name='版本与操作', exact=True).click()
         expect(page.locator('.history-writing-reference')).to_have_text('成稿参考：文档写作 · 英文成稿 · 已参考输入位置')
-        expect(page.locator('.history-tools .mode-badge')).to_have_text('自动 · 文档写作')
+        expect(page.locator('.history-tools .mode-badge')).to_have_text('智能整理')
         page.screenshot(path=str(args.out/'10-history-writing-reference-available.png'))
         page.evaluate("window.__speakmodeQA.fixture.details[0].output.rewriteFallback='meaningRisk';window.__speakmodeQA.advance()")
         expect(page.locator('.history-writing-reference')).to_have_count(0)
@@ -231,36 +276,36 @@ def run(browser, args, rows, errors, external):
     case('10-history-writing-reference', reference)
 
     def existing_name(page):
-        page.get_by_role('navigation', name='主导航').get_by_role('button', name='场合', exact=True).click()
+        library(page)
         page.locator('.personal-mode-row').get_by_role('button', name='编辑', exact=True).click()
         name = page.get_by_role('textbox', name='名称', exact=True)
         expect(name).to_have_value('邮件沟通')
         name.fill('技术沟通')
-        page.get_by_role('button', name='保存场合', exact=True).click()
-        expect(page.locator('#mode-name-error')).to_contain_text('同名场合')
+        page.get_by_role('button', name='保存指令', exact=True).click()
+        expect(page.locator('#mode-name-error')).to_contain_text('同名指令')
         assert not qa.calls(page, 'mode.save')
         name.fill(' 邮件沟通 ')
         page.get_by_role('textbox', name='整理要求', exact=True).fill('按请求与待确认事项组织邮件，不补写收件人。')
-        page.get_by_role('button', name='保存场合', exact=True).click()
-        expect(page.get_by_role('heading', name='使用场合', exact=True)).to_be_visible()
+        page.get_by_role('button', name='保存指令', exact=True).click()
+        expect(page.get_by_role('heading', name='快捷指令', exact=True)).to_be_visible()
         saved = qa.calls(page, 'mode.save')[-1]['payload']['draft']
         assert saved['id'] == 'synthetic-custom' and saved['expectedRevision'] == 3
         assert saved['name'] == '邮件沟通' and saved['baseMode'] == 'structure'
         assert saved['rules'] == '按请求与待确认事项组织邮件，不补写收件人。'
-        page.get_by_role('button', name='新建自定义场合', exact=True).click()
+        page.get_by_role('button', name='新建自定义指令', exact=True).click()
         name = page.get_by_role('textbox', name='名称', exact=True)
-        for duplicate in ['邮件沟通', '技术沟通']:
+        for duplicate in ['邮件沟通', '技术沟通', '智能整理', '写成邮件', '列成清单', '给 AI 的任务']:
             name.fill(duplicate)
-            page.get_by_role('button', name='保存场合', exact=True).click()
-            expect(page.locator('#mode-name-error')).to_contain_text('同名场合')
+            page.get_by_role('button', name='保存指令', exact=True).click()
+            expect(page.locator('#mode-name-error')).to_contain_text('同名指令')
         assert len(qa.calls(page, 'mode.save')) == 1
         return {'existingNameAndIdPreserved': True, 'renamedBuiltinCollisionBlocked': True, 'newBuiltinAndPersonalDuplicatesBlocked': True}
     case('11-existing-personal-scene-name', existing_name, personal_collision=True)
 
     def explicit_layout(page):
         original_history = page.evaluate('JSON.stringify(window.__speakmodeQA.fixture.details)')
-        page.get_by_role('navigation', name='主导航').get_by_role('button', name='场合', exact=True).click()
-        page.get_by_role('button', name='新建自定义场合', exact=True).click()
+        library(page)
+        page.get_by_role('button', name='新建自定义指令', exact=True).click()
         page.get_by_role('textbox', name='名称', exact=True).fill('中英技术记录')
         rules = page.get_by_role('textbox', name='整理要求', exact=True)
         old_template = rules.input_value()
@@ -269,7 +314,7 @@ def run(browser, args, rows, errors, external):
         sample = page.locator('#mode-sample')
         spoken = 'The API is ready，呃，延迟还没确认。请把这些要求分点发给小陈。'
         sample.fill(spoken)
-        expect(page.locator('#mode-instruction-boundary')).to_contain_text('仍作为正文保留')
+        expect(page.locator('#mode-instruction-boundary')).to_contain_text('作为正文保留')
         choices = page.get_by_role('group', name='写入排版要求', exact=True)
         points = choices.get_by_role('button', name='独立约束分点', exact=True)
         paragraphs = choices.get_by_role('button', name='自然段', exact=True)
@@ -295,8 +340,8 @@ def run(browser, args, rows, errors, external):
         rules.fill(point_rules)
         expect(sample).to_have_value(spoken)
         page.screenshot(path=str(args.out / '12-layout-editor.png'), full_page=True)
-        page.get_by_role('button', name='保存场合', exact=True).click()
-        expect(page.get_by_role('heading', name='使用场合', exact=True)).to_be_visible()
+        page.get_by_role('button', name='保存指令', exact=True).click()
+        expect(page.get_by_role('heading', name='快捷指令', exact=True)).to_be_visible()
         saved = qa.calls(page, 'mode.save')[-1]['payload']['draft']
         assert saved['baseMode'] == 'structure' and saved['rules'] == point_rules
         assert spoken not in saved['rules']

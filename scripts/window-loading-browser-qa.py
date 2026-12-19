@@ -13,7 +13,7 @@ DIST = Path(__file__).resolve().parents[1] / "app" / "dist"
 ORIGIN = "http://127.0.0.1"
 RECORDER = """
 window.isTauri=true;
-const modes=['auto','chat','document','email','technical'].map((id,index)=>({
+const modes=['auto','checklist','email','ai_task','chat','document','technical'].map((id,index)=>({
   id, name:id, builtin:true, rules:'', baseMode:'auto', revision:index+1
 }));
 const session=window.mockSession={sessionId:'isolated',generation:4,state:'recording',captureReady:true,
@@ -170,10 +170,10 @@ def check(browser, recorder, motion="reduce"):
         ledger = page.evaluate("ledger")
         assert sum(item["name"] == "session.captionRendered" for item in ledger) == 1
         chosen = [item["payload"] for item in ledger if item["name"] == "session.selectMode"]
-        assert len(chosen) == 1 and chosen[0]["modeId"] == "chat" and chosen[0]["revision"] == 2, chosen
+        assert len(chosen) == 1 and chosen[0]["modeId"] == "checklist" and chosen[0]["revision"] == 2, chosen
         assert all(item["name"] in ("session.captionRendered", "session.selectMode", "window.resizeRecorder", "state.snapshot") for item in ledger)
     else:
-        for title, selector in [("历史记录", ".history-page"), ("场合", ".mode-library"),
+        for title, selector in [("历史记录", ".history-page"), ("快捷指令", ".mode-library"),
                                 ("词典", ".dictionary-page"), ("个性化", ".personalization-notice"),
                                 ("设置", ".settings-page"), ("首页", ".home-hero")]:
             page.locator(".main-nav").get_by_role("button", name=title, exact=True).click()

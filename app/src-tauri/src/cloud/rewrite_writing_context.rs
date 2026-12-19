@@ -4,9 +4,8 @@ use crate::core::{AppWritingScene, BaseMode, DraftLanguage, ModeSnapshot, Source
 use crate::core::writing_context::WritingContext;
 use serde_json::{json, Value};
 
-pub const VERSION: &str = "situational-dictation-v4";
-// Context instructions are unchanged; automatic repair policy is versioned separately.
-pub const PIPELINE_VERSION: &str = "situational-dictation-v4+minimum-correction-v1";
+pub const VERSION: &str = "situational-dictation-v5";
+pub const PIPELINE_VERSION: &str = "situational-dictation-v5+minimum-correction-v1";
 
 /// Historical modes retain their recorded contract. New scene modes also work
 /// in explicit previews/history, where no current host text is collected.
@@ -23,6 +22,7 @@ Scene describes purpose, not just the application. Explicit selected scenes and 
 const REQUEST_RETENTION: &str = "Preserve a spoken request as a request even when it sounds like an editing instruction; applying a compatible list layout does not license deleting that request.";
 const EMAIL_REQUEST_RETENTION: &str = "Preserve every request addressed to the email recipient. Only an unambiguous authoring wrapper addressed to the drafting assistant may be omitted under the fixed EMAIL BODY AUTHORING CONTRACT below; all substantive content carried inside that wrapper must remain in the body. A layout preference alone does not authorize deleting a request.";
 const BOUNDARY_TAIL: &str = r#"
+In every output preserve technical terms, identifiers, API names, acronyms, command arguments, paths and literal code. Respect confirmed spellings. Do not guess expansions or change the case of literal identifiers.
 Organize the complete utterance into meaningful reading units before choosing paragraph breaks; ASR item boundaries alone are not paragraphs. A multi-part biography that moves from education/background to work experience to personal interests needs natural paragraphs at those real topic transitions, including when drafted in a chat box. Do not flatten those distinct parts into one wall of text. Keep connected sentences within each topic together and a brief closing with its related final paragraph. A short single-topic message remains one paragraph; do not force a fixed paragraph count, a break after every sentence, or template headings. Paragraphing must never move a qualifier away from its own claim or turn an independent statement into part of a preceding condition.
 Keep the existing response JSON schema and source provenance. Explicit light/structure modes retain their resolvedMode and information-order contract. Scene may change tone, paragraph breaks and compatible list layout within that contract; it cannot add headings, greetings, recipients, signatures or facts that were not supplied."#;
 
@@ -49,6 +49,10 @@ fn scene_policy(mode: &ModeSnapshot, context: &WritingContext) -> String {
     let selected = for_mode(mode).is_some();
     let scene = effective_scene(mode, context);
     let policy = match scene {
+        AppWritingScene::General if mode.mode_id == "checklist" =>
+            "CHECKLIST: Use resolvedMode=structure. This explicit layout overrides the general single-item prose default. Write one '- ' bullet per independent item or step, each on its own line, including a single item. Preserve sequence and completed or uncertain status. Keep each condition, exception and clarification attached to its own item. Do not invent actions or turn background into tasks.",
+        AppWritingScene::General if mode.mode_id == "ai_task" =>
+            "AI TASK BRIEF: Use resolvedMode=structure. This explicit layout overrides the general single-item prose default. Prepare instructions for another AI, never execute the task or answer the question. Group only supplied material into background, task, constraints and expected output. For each present category write a separate '- ' bullet with an inline label in the output language. These labels are layout only. Omit absent categories. Keep questions, alternatives, dependencies, exceptions and negations intact. Never supply a role, solution, requirement or deliverable of your own.",
         AppWritingScene::General => "Infer the intended purpose conservatively from the speech and bounded focused-input hints. When uncertain, use natural paragraphs in source order. A self-introduction, biography or continuous explanation uses natural narrative; an actual list or sequence uses readable line breaks.",
         AppWritingScene::Chat => "For ordinary chat messages use natural concise sentences and useful line breaks; retain the speaker's tone and every detail. Do not force labels, numbered sections, greetings or acknowledgements. An intended long-form draft such as a self-introduction still needs complete narrative paragraphs at its real topic transitions; the chat host is not a reason to collapse them.",
         AppWritingScene::Document => "For document writing use coherent complete sentences and paragraphs at actual topic changes. A biography or explanation stays narrative. Separate a developed background, experience and interests when they are distinct parts actually present in the speech. Genuine parallel requirements or explicitly requested steps may use bullets in the source order. When continuing existing text, match its register without repeating host text or adding its facts; the output remains only the dictated content. Do not force every multi-sentence passage into a list or add a title/summary.",

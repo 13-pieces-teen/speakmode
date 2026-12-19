@@ -10,6 +10,7 @@ import { defaultPreferences, languageLabels, type Preferences, type RecognitionL
 import { PageHeading } from '../components/ui';
 import { SettingsSection, SettingRow } from '../components/SettingsControls';
 import { focusSection } from '../components/focusInView';
+import { CommandShortcuts } from '../components/CommandShortcuts';
 import { ShortcutEditor } from '../components/ShortcutEditor';
 import { ProviderSettings } from '../components/ProviderSettings';
 import { UpdateSettings } from '../components/UpdateSettings';
@@ -98,7 +99,7 @@ const modeDescriptions = Object.fromEntries(allBuiltinModes.map(mode=>[mode.id,m
 
 function DictationSummary({ mode, preferences }: { mode: string; preferences: Preferences }) {
   const links = [
-    ['settings-default-mode', '默认场合', mode],
+    ['settings-default-mode', '默认指令', mode],
     ['draft-output-language', '成稿语言', preferences.appWriting.outputLanguage === 'english' ? '英文成稿' : '跟随口述'],
     ['delivery-mode', '成稿交付', preferences.delivery === 'insert' ? '直接插入' : '先预览'],
     ['keep-history', '口述记录', preferences.keepHistory ? '保留' : '不保留'],
@@ -137,8 +138,11 @@ function ModeExample({ mode }: { mode: BuiltinMode }) {
     <summary><span><FileTextIcon />查看整理示例</span><ChevronDownIcon /></summary>
     <div className="settings-example-content">
       <div className="settings-example-source"><span>说出的话</span><p>嗯，下周先完成访谈，然后周五之前把原型发给大家。时间还没定，先别发邀请。</p></div>
-      <div className="settings-example-output"><span>{mode === '自动' ? '自动：按内容组织' : `${mode}结果`}</span>
-        {mode !== '结构' && mode !== '技术沟通'
+      <div className="settings-example-output"><span>{allBuiltinModes.find(command=>command.id===mode)?.name}</span>
+        {mode === '给 AI 的任务' ? <p>- 任务：下周先完成访谈，再于周五前把原型发给大家。<br/>- 约束：时间还没定，先别发邀请。</p>
+          : mode === '邮件沟通' ? <p>请在下周先完成访谈，随后于周五前将原型发给大家。<br/><br/>时间尚未确定，请暂缓发送邀请。</p>
+          : mode === '列成清单' ? <p>- 下周先完成访谈。<br/>- 然后在周五前把原型发给大家。<br/>- 时间未定，先别发邀请。</p>
+          : mode !== '结构'
           ? <p>下周先完成访谈，然后周五之前把原型发给大家。时间还没定，先别发邀请。</p>
           : <ol><li>下周先完成访谈。</li><li>周五之前把原型发给大家。</li><li>时间还没定，先别发邀请。</li></ol>}
       </div>
@@ -213,25 +217,25 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
   }
   // Render errors at the originating row; the shortcut editor still receives its rejecting promise.
   function handle(promise: Promise<void>) { void promise.catch(() => {}); }
-  const isDefault = defaultMode === '自动' && Object.entries(defaultPreferences).every(([key, value]) => key === 'version' || (key === 'appWriting' ? appWritingIsDefault(preferences.appWriting) : preferences[key as keyof Preferences] === value));
+  const isDefault = defaultMode === '自动' && Object.entries(defaultPreferences).every(([key, value]) => key === 'version' || (key === 'commandShortcuts' ? Object.keys(preferences.commandShortcuts).length===0 : key === 'appWriting' ? appWritingIsDefault(preferences.appWriting) : preferences[key as keyof Preferences] === value));
   async function reset() {
     await save('reset', async () => {
       await command('preferences.reset', { expectedVersion: preferences.version });
       await refresh();
       setResetRevision(value => value + 1);
-    }, '已恢复默认偏好；自定义场合、已有记录和 API Key 保持不变。');
+    }, '已恢复默认偏好；自定义指令、已有记录和 API Key 保持不变。');
   }
 
   return <div className="settings-page" aria-busy={saving}>
     <div className="settings-heading">
       <PageHeading title="设置" />
       <SettingsSearch />
-      {onOnboarding && <Button className="settings-guide" disabled={disabled} onClick={onOnboarding} title="测试快捷键，练习聊天消息与文档成稿">
+      {onOnboarding && <Button className="settings-guide" disabled={disabled} onClick={onOnboarding} title="查看指令示例、测试快捷键，练习口述与列清单">
         <ReaderIcon aria-hidden="true" />打开使用引导
       </Button>}
     </div>
     <p className="settings-preview-note" id="settings-preview-scope">{available
-      ? '偏好保存在本机。录音设备、语言和默认场合从下次口述起生效。'
+      ? '偏好保存在本机。录音设备、语言和默认指令从下次口述起生效。'
       : '当前为只读预览，请在 SpeakMode 桌面应用中修改设置。'}</p>
     <div className="settings-aside">
       <SettingsNavigation initialSection={initialSection} providerNotice={providerDraft.pending ? '处理中' :
@@ -245,6 +249,11 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
           <ShortcutEditor key={resetRevision} value={preferences.shortcut} disabled={disabled} onChange={(value, captureId) => update('shortcut', value, '录音快捷键', captureId)} />
           {feedback?.state === 'saving' && <SettingFeedback feedback={feedback} target="shortcut" />}
         </div>
+        <SettingRow title="指令快捷键" description="按组合键直接开始口述，再按一次结束。只对本次生效。请选择与其他应用不冲突的组合键。"
+          htmlFor="command-binding-mode" feedback={<SettingFeedback feedback={feedback} target="commandShortcuts" />}>
+          <CommandShortcuts disabled={disabled} preferences={preferences}
+            onChange={bindings=>handle(update('commandShortcuts',bindings,'指令快捷键'))}/>
+        </SettingRow>
         <SettingRow title="麦克风" description="系统默认会跟随 Windows 的输入设备。" htmlFor="microphone-device" feedback={<SettingFeedback feedback={feedback} target="microphoneId" />}>
           <div className="settings-delivery-control">
             <Select.Root value={preferences.microphoneId ?? systemDefault} disabled={disabled || !devicesReady}
@@ -279,16 +288,16 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
       </SettingsSection>
 
       <SettingsSection id="settings-output" title="整理与输出" icon={<MixerHorizontalIcon />}>
-        <SettingRow title="默认场合" description="用于下一次口述，已有记录与当前会话保持不变。" htmlFor="settings-default-mode"
-          action={<Button variant="ghost" size="2" onClick={onManageModes}>管理场合<ArrowRightIcon /></Button>}
+        <SettingRow title="默认指令" description="一般使用智能整理。选定其他指令后，常规快捷键将一直使用该指令。" htmlFor="settings-default-mode"
+          action={<Button variant="ghost" size="2" onClick={onManageModes}>管理指令<ArrowRightIcon /></Button>}
           feedback={<SettingFeedback feedback={feedback} target="defaultMode" />}>
           <div className="settings-mode-control">
             <Select.Root value={defaultMode} disabled={disabled}
-              onValueChange={value => handle(save('defaultMode', () => onDefaultModeChange(value as Mode), `默认场合已保存为${catalog.label(value as Mode)}，下一次口述生效。`))}>
-              <Select.Trigger id="settings-default-mode" aria-label="新口述默认场合" aria-describedby="settings-default-mode-description settings-mode-hint" variant="surface" className="settings-select settings-mode-select" />
+              onValueChange={value => handle(save('defaultMode', () => onDefaultModeChange(value as Mode), `默认指令已保存为${catalog.label(value as Mode)}，下一次口述生效。`))}>
+              <Select.Trigger id="settings-default-mode" aria-label="新口述默认指令" aria-describedby="settings-default-mode-description settings-mode-hint" variant="surface" className="settings-select settings-mode-select" />
               <Select.Content position="popper" sideOffset={6} className="settings-mode-menu">
-                <Select.Group><Select.Label>常用场合</Select.Label>{scenarioOptions(defaultMode,[]).map(mode => <Select.Item key={mode.id} value={mode.id}>{mode.id}</Select.Item>)}</Select.Group>
-                {catalog.modes.length > 0 && <><Select.Separator /><Select.Group><Select.Label>自定义场合</Select.Label>{catalog.modes.map(mode => <Select.Item key={mode.id} value={mode.id}><span className="settings-mode-option-label">{mode.name}</span></Select.Item>)}</Select.Group></>}
+                <Select.Group><Select.Label>内置指令</Select.Label>{scenarioOptions(defaultMode,[]).map(mode => <Select.Item key={mode.id} value={mode.id}>{mode.name}</Select.Item>)}</Select.Group>
+                {catalog.modes.length > 0 && <><Select.Separator /><Select.Group><Select.Label>自定义指令</Select.Label>{catalog.modes.map(mode => <Select.Item key={mode.id} value={mode.id}><span className="settings-mode-option-label">{mode.name}</span></Select.Item>)}</Select.Group></>}
               </Select.Content>
             </Select.Root>
             <p id="settings-mode-hint" className="settings-control-hint settings-mode-description">{isBuiltinMode(defaultMode) ? modeDescriptions[defaultMode] : catalog.findMode(defaultMode)?.instructions}</p>
@@ -326,7 +335,7 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
     </div>
     <footer className="settings-footer">
       <div className="settings-feedback">{feedback?.target === 'reset' ? <SettingFeedback feedback={feedback} target="reset" />
-        : <p>恢复默认偏好会保留自定义场合、已有记录和 API Key。</p>}</div>
+        : <p>恢复默认偏好会解除指令快捷键绑定，保留自定义指令、已有记录和 API Key。</p>}</div>
       <Button variant="ghost" color="gray" disabled={disabled || isDefault} onClick={() => handle(reset())}><ResetIcon />恢复默认设置</Button>
     </footer>
   </div>;

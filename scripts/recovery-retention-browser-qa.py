@@ -485,8 +485,8 @@ def main():
             run_case("13-focus-current-recovery-without-leaving-page", focus_recovery, fixture(current_state="failed"))
 
             def protect_editor(page):
-                page.get_by_role("button", name="场合", exact=True).click()
-                page.get_by_role("button", name="新建自定义场合", exact=True).click()
+                page.get_by_role("button", name="快捷指令", exact=True).click()
+                page.get_by_role("button", name="新建自定义指令", exact=True).click()
                 draft = page.locator("#personal-mode-name")
                 draft.fill("合成场合草稿")
                 card = current_card(page)

@@ -9,9 +9,17 @@ await mkdir(out,{recursive:true});
 const source=await readFile(root+'/app/src/model.ts','utf8');
 const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace("from 'diff'",`from '${pathToFileURL(root+'/app/node_modules/diff/libesm/index.js').href}'`);
 const path=out+'/model.mjs';await writeFile(path,compiled);
-const {characterDiff,fromDetail,fromSummary,modeLabel}=await import(pathToFileURL(path));
+const {characterDiff,fromDetail,fromSummary,modeLabel,fromModeId,toModeId,commandName}=await import(pathToFileURL(path));
 const tests=[];
 function check(name,run){try{run();tests.push({name,status:'PASS'});}catch(error){tests.push({name,status:'FAIL',error:String(error)});}}
+check('Quick commands preserve stored IDs, old labels and personal UUIDs',()=>{
+ for(const [id,snapshot,label] of [['auto','自动','智能整理'],['email','邮件沟通','写成邮件'],['checklist','列成清单','列成清单'],['ai_task','给 AI 的任务','给 AI 的任务'],['technical','技术沟通','技术沟通'],['custom:note','研究笔记','研究笔记']]){
+   const mode=fromModeId(id);
+   assert.equal(toModeId(mode),id);
+   assert.equal(commandName(mode,snapshot),label);
+   assert.equal(modeLabel({mode,modeName:snapshot,sourceState:'model'}),label);
+ }
+});
 function preserved(a,b,result){assert.equal(result.source.map(x=>x.text).join(''),a);assert.equal(result.current.map(x=>x.text).join(''),b);}
 check('Unchanged short source is explicit and has no fabricated edits',()=>{const r=characterDiff('今天下午再确认。','今天下午再确认。');assert.equal(r.granularity,'unchanged');assert.equal(r.source[0].changed,false);});
 check('Negation change is visible; Unicode source and target reconstruct exactly',()=>{const a='🙂如果时间没确认，先不要发邀请。',b='🙂如果时间没确认，先发邀请。';const r=characterDiff(a,b);assert.equal(r.granularity,'characters');assert.equal(r.source.filter(x=>x.changed).map(x=>x.text).join(''),'不要');preserved(a,b,r);});

@@ -1,12 +1,13 @@
-import { Button, Kbd } from '@radix-ui/themes';
-import { ArrowRightIcon, ChevronRightIcon, ClockIcon, CursorTextIcon, EyeOpenIcon, ReaderIcon } from '@radix-ui/react-icons';
+import { Button, DropdownMenu, Kbd } from '@radix-ui/themes';
+import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CursorTextIcon, EyeOpenIcon, ReaderIcon } from '@radix-ui/react-icons';
 import type { Dictation, Mode } from '../model';
 import { useDesktop } from '../services/DesktopProvider';
 import { ModeBadge, ModeIcon } from '../components/ui';
 import { LatestDictationPreview } from '../components/LatestDictationPreview';
 import { CopyAction } from '../components/CopyAction';
 import { HomeSectionCard } from '../components/HomeSectionCard';
-import { HomeModePicker } from '../components/HomeModePicker';
+import { quickCommands } from '../modes';
+import { useModes } from '../hooks/useModes';
 import { InputPreferences } from '../components/InputPreferences';
 import { UsageOverview } from '../components/UsageOverview';
 import { EmptyStateNote } from '../components/EmptyStateNote';
@@ -18,8 +19,7 @@ import './home.css';
 interface HomePageProps {
   preferences: Preferences;
   records: Dictation[];
-  defaultMode: Mode;
-  onDefaultModeChange: (mode: Mode) => Promise<void>;
+  onRewrite: (id: string, mode: Mode) => void;
   onOpen: (id: string) => void;
   onDictionary: () => void;
   onHistory: (day?: string) => void;
@@ -67,12 +67,27 @@ function EmptyDictation({ preferences, onSettings, onManageModes }: Pick<HomePag
         : preferences.delivery === 'preview' ? '结束录音后，在这里检查文字，再复制到输入框。'
         : '把光标放在输入框，按快捷键口述。结束后可在这里查看或复制成稿。'}</p>
       {setup ? <Button variant="soft" onClick={() => onSettings('provider')}>前往设置<ArrowRightIcon /></Button>
-        : <Button variant="soft" onClick={onManageModes}><ReaderIcon />浏览场合</Button>}
+        : <Button variant="soft" onClick={onManageModes}><ReaderIcon />浏览快捷指令</Button>}
     </div>
   </div>;
 }
 
-export function HomePage({ preferences, records, defaultMode, onDefaultModeChange, onOpen, onHistory, onSettings, onManageModes, onPersonalization, onDictionary }: HomePageProps) {
+function LatestCommands({record,onRewrite}: {record: Dictation;onRewrite: HomePageProps['onRewrite']}) {
+  const {modes,sessionAvailable}=useModes();
+  if (!sessionAvailable || (record.detail && !record.detail.source.complete)) return null;
+  return <div className="latest-commands" role="group" aria-label="快捷改写">
+    {quickCommands.map(command=><Button key={command.id} variant="surface" size="2"
+      onClick={()=>onRewrite(record.id, command.id)}><ModeIcon mode={command.id}/>{command.name}</Button>)}
+    {modes.length>0 && <DropdownMenu.Root>
+      <DropdownMenu.Trigger><Button variant="ghost" color="gray">我的指令<ChevronDownIcon/></Button></DropdownMenu.Trigger>
+      <DropdownMenu.Content className="latest-custom-menu" align="end" aria-label="我的指令">
+        {modes.map(mode=><DropdownMenu.Item key={mode.id} onSelect={()=>onRewrite(record.id,mode.id)}>{mode.name}</DropdownMenu.Item>)}
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>}
+  </div>;
+}
+
+export function HomePage({ preferences, records, onRewrite, onOpen, onHistory, onSettings, onManageModes, onPersonalization, onDictionary }: HomePageProps) {
   const { dictionary } = useDesktop();
   const latest = records[0];
   const direct = preferences.delivery === 'insert';
@@ -83,7 +98,6 @@ export function HomePage({ preferences, records, defaultMode, onDefaultModeChang
     <aside className="home-rail" aria-label="口述偏好">
       <div className="home-preferences">
         <HomeShortcut shortcut={preferences.shortcut} onSettings={() => onSettings('recording')} />
-        <HomeModePicker value={defaultMode} onChange={onDefaultModeChange} onManage={onManageModes} onPersonalization={onPersonalization} />
         <button type="button" className="home-delivery" onClick={() => onSettings('output')} title="修改成稿交付方式">
           <span className="preference-label">成稿方式</span>
           <span className="home-delivery-value"><DeliveryIcon aria-hidden="true" />{delivery}</span>
@@ -105,8 +119,6 @@ export function HomePage({ preferences, records, defaultMode, onDefaultModeChang
       <div className="home-version">版本 v{version}<button type="button" onClick={() => onSettings('updates')}>应用更新</button></div>
     </aside>
     <div className="home-insights">
-      <UsageOverview />
-      <UsageActivity onHistory={onHistory} />
       <HomeSectionCard className="latest-card" titleId="latest-title" title="最近一次口述"
         action={latest ? <time><ClockIcon aria-hidden="true" />{latest.temporary ? '临时结果' : latest.group} {latest.time}</time> : undefined}>
         {latest ? <>
@@ -119,8 +131,11 @@ export function HomePage({ preferences, records, defaultMode, onDefaultModeChang
             <Button variant="ghost" color="gray" onClick={() => onOpen(latest.id)}>查看与调整<ArrowRightIcon /></Button>
           </CopyAction></div>
           <LatestDictationPreview key={`${latest.id}:${latest.revision}`} record={latest} />
+          <LatestCommands record={latest} onRewrite={onRewrite}/>
         </> : <EmptyDictation preferences={preferences} onSettings={onSettings} onManageModes={onManageModes} />}
       </HomeSectionCard>
+      <UsageOverview />
+      <UsageActivity onHistory={onHistory} />
       <RecentDictations records={records} onOpen={onOpen} onHistory={onHistory} />
     </div>
   </div>;

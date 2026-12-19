@@ -4,7 +4,7 @@ import { ClockIcon, ChevronRightIcon, Cross2Icon, MagnifyingGlassIcon, ReaderIco
 import { HistoryFilters, HistoryPaper, HistoryPreview } from './HistoryTools';
 import type { HistoryFilter } from '../services/contracts';
 import { HistoryListItem } from '../components/HistoryListItem';
-import { HistoryDetail } from '../components/HistoryDetail';
+import { HistoryDetail, type HistoryRewriteRequest } from '../components/HistoryDetail';
 import { useDesktop } from '../services/DesktopProvider';
 import { errorMessage } from '../services/bridge';
 import { useNavigationGuard } from '../components/NavigationGuard';
@@ -14,11 +14,13 @@ import './history.css';
 
 interface HistoryPageProps {
   selectedId: string | null;
+  rewriteRequest?: HistoryRewriteRequest | null;
+  onRewriteHandled?: (token: string) => void;
   onPreferences: () => void;
   onSelect: (id: string | null) => void;
 }
 
-export function HistoryPage({ selectedId, onSelect, onPreferences }: HistoryPageProps) {
+export function HistoryPage({ selectedId, onSelect, onPreferences, rewriteRequest, onRewriteHandled }: HistoryPageProps) {
   const desktop = useDesktop();
   const navigation = useNavigationGuard();
   const filter = desktop.historyFilter;
@@ -54,6 +56,12 @@ export function HistoryPage({ selectedId, onSelect, onPreferences }: HistoryPage
       ? fromDetail(desktop.temporaryResult, true) : fallback,
     desktop.personalizationReferences
   );
+
+  // Keep the request through a read retry, but never reopen it after a different
+  // record, search or filter has taken its place.
+  useEffect(() => {
+    if (rewriteRequest && rewriteRequest.id !== selectedId) onRewriteHandled?.(rewriteRequest.token);
+  }, [rewriteRequest, selectedId, onRewriteHandled]);
 
   useEffect(() => {
     setDetailError('');
@@ -210,7 +218,7 @@ export function HistoryPage({ selectedId, onSelect, onPreferences }: HistoryPage
               {loading ? <Spinner size="3"/> : hasCriteria ? <MagnifyingGlassIcon/> : <HistoryPaper/>}
               <h3>{loading ? '正在读取记录' : listError ? '未能读取记录' : keyword ? '没有找到这段口述' : filtered ? '没有符合条件的记录' : '还没有口述记录'}</h3>
               {!loading && (listError ? <p className="inline-error" role="alert">{listError}</p>
-                : <p>{filtered ? '可以更换日期或场合。临时口述和已删除的记录不会出现在这里。'
+                : <p>{filtered ? '可以更换日期或指令。临时口述和已删除的记录不会出现在这里。'
                   : keyword ? '试试更短的关键词，或清空搜索查看全部记录。'
                     : !available ? '在桌面应用中完成口述后，记录会出现在这里。'
                       : keeping ? '完成口述后，可以在这里复制全文、修改成稿或核对识别稿。' : '当前只保留临时结果。开启保存后，新口述才会出现在这里。'}</p>)}
@@ -239,7 +247,8 @@ export function HistoryPage({ selectedId, onSelect, onPreferences }: HistoryPage
         </div>
       </section>
       {(!empty || selectedId) && <div className="history-detail-shell" ref={detailRef}>
-        {selected?.detail ? <HistoryDetail keyword={keyword} key={selected.id} record={selected} onBack={backToList}/> :
+        {selected?.detail ? <HistoryDetail keyword={keyword} key={selected.id} record={selected} onBack={backToList}
+          rewriteRequest={rewriteRequest} onRewriteHandled={onRewriteHandled}/> :
           selectedId ? <section className="history-unselected surface">
             {detailError ? <ReaderIcon/> : <Spinner size="3"/>}
             <h2 aria-live="polite" tabIndex={-1}>{detailError ? '无法读取此记录' : '正在读取完整内容'}</h2>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Button, Popover, Select } from '@radix-ui/themes';
 import { ArrowRightIcon, CalendarIcon, ChevronDownIcon, ClockIcon, MixerHorizontalIcon, TimerIcon } from '@radix-ui/react-icons';
 import { useModes } from '../hooks/useModes';
-import { allBuiltinModes } from '../modes';
+import { builtinModes, legacyModes } from '../modes';
 import { localDay } from '../usageActivity';
 import { modeLabel, toModeId, type Dictation } from '../model';
 import { CopyAction } from '../components/CopyAction';
@@ -30,7 +30,12 @@ export function HistoryFilters({ filter, onChange }: {
     { label: '近 30 天', fromDate: dayString(today - 29), throughDate: dayString(today) },
   ];
   const dateLabel = ranges.find(r => r.fromDate === filter.fromDate && r.throughDate === filter.throughDate)?.label;
-  const choices = [...allBuiltinModes.map(m => ({ id: toModeId(m.id), name: m.id })), ...modes];
+  const groups = [
+    { label: '内置指令', items: builtinModes.map(m => ({ id: toModeId(m.id), name: m.name })) },
+    { label: '自定义指令', items: modes },
+    { label: '旧版记录', items: legacyModes.map(m => ({ id: toModeId(m.id), name: m.name })) },
+  ];
+  const selected = groups.flatMap(group => group.items).find(m => m.id === filter.modeId);
   function apply(fromDate?: string, throughDate?: string) {
     setOpen(false);
     onChange({ ...filter, fromDate, throughDate });
@@ -60,12 +65,15 @@ export function HistoryFilters({ filter, onChange }: {
       </Popover.Content>
     </Popover.Root>
     <Select.Root value={filter.modeId ?? 'all'} onValueChange={id => onChange({ ...filter, modeId: id === 'all' ? undefined : id })}>
-      <Select.Trigger aria-label="按场合筛选" data-active={Boolean(filter.modeId)} variant="ghost">
-        <MixerHorizontalIcon /><span>{filter.modeId ? choices.find(m => m.id === filter.modeId)?.name ?? '原场合' : '全部场合'}</span>
+      <Select.Trigger aria-label="按指令筛选" data-active={Boolean(filter.modeId)} variant="ghost">
+        <MixerHorizontalIcon /><span>{filter.modeId ? selected?.name ?? '原指令' : '全部指令'}</span>
       </Select.Trigger>
       <Select.Content position="popper" align="start" sideOffset={4} className="history-mode-filter">
-        <Select.Item value="all">全部场合</Select.Item>
-        {choices.map(m => <Select.Item key={m.id} value={m.id}>{m.name}</Select.Item>)}
+        <Select.Item value="all">全部指令</Select.Item>
+        {groups.map(group => group.items.length > 0 && <Select.Group key={group.label}>
+          <Select.Label>{group.label}</Select.Label>
+          {group.items.map(m => <Select.Item key={m.id} value={m.id}>{m.name}</Select.Item>)}
+        </Select.Group>)}
       </Select.Content>
     </Select.Root>
   </div>;

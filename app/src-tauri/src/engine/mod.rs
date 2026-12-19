@@ -114,7 +114,13 @@ struct RequestRecord {fingerprint:String,outcome:Mutex<Option<Result<ReplayValue
 struct RequestOwner(Arc<RequestRecord>);
 impl Drop for RequestOwner {fn drop(&mut self){let mut outcome=self.0.outcome.lock().unwrap();if outcome.is_none(){*outcome=Some(Err(ApiError::new("request_interrupted","ipc","操作已中断，请刷新状态后核对")));}drop(outcome);self.0.completed.notify_waiters();}}
 #[derive(Default)]
-struct OnboardingRuntime { active:bool, focused:bool, shortcut_presses:u64 }
+struct OnboardingRuntime {
+    active: bool,
+    focused: bool,
+    shortcut_presses: u64,
+    // A queued gesture belongs to the page and shortcut the user actually saw.
+    hotkey_since: Option<std::time::Instant>,
+}
 
 pub(crate) struct Inner {
     onboarding:OnboardingRuntime,
@@ -644,11 +650,21 @@ impl AppHub {
         if old.version!=expected{return Err(ApiError::new("revisionConflict","preferences","设置已变化，请重新读取"));}
         let next:Preferences=if reset{Preferences::default()}else{let mut merged=serde_json::to_value(&old).unwrap();let patch=p.get("patch").unwrap_or(p);if let Some(obj)=patch.as_object(){for(k,v)in obj{if !matches!(k.as_str(),"expectedVersion"|"requestId"|"captureId"){merged[k]=v.clone();}}}parse(merged)?};
         next.app_writing.validate().map_err(|message|ApiError::new("invalid_app_writing","preferences",message))?;
+        next.validate_command_shortcuts().map_err(|message|ApiError::new("invalid_command_shortcut","shortcut",message))?;
+        {
+            let cached = self.db.shared_snapshot();
+            if next.command_shortcuts.values().any(|id| !cached.modes.iter().any(|mode| &mode.id == id)) {
+                return Err(ApiError::new("invalid_command_shortcut","shortcut","所选指令已删除，请重新选择"));
+            }
+        }
         self.db_read(DbCommand::ModeSnapshot{id:next.default_mode_id.clone(),revision:None}).await?;
         let reservation=Uuid::new_v4().to_string();let guard;
         {let mut i=self.inner.lock().unwrap();
             if i.settings_pending.is_some(){return Err(ApiError::new("settings_busy","preferences","正在保存设置，请稍候"));}
             if self.db.shared_snapshot().preferences.version!=expected{return Err(ApiError::new("revisionConflict","preferences","设置已变化，请重新读取"));}
+            if next.command_shortcuts!=old.command_shortcuts && i.active.as_ref().is_some_and(|s|s.busy()) {
+                return Err(ApiError::new("session_busy","shortcut","请结束当前口述后调整指令快捷键"));
+            }
             if next.shortcut!=old.shortcut {
                 let supplied=p.get("captureId").and_then(Value::as_str);
                 if (!reset&&supplied.is_none())||i.shortcut_capture.as_deref()!=supplied{return Err(ApiError::new("capture_expired","shortcut","快捷键录制已结束，请重新录制后保存"));}
@@ -662,12 +678,20 @@ impl AppHub {
         let hub=Arc::clone(self);let previous=old.clone();let proposed=next.clone();
         let native=tokio::task::spawn_blocking(move||hub.apply_native_preferences(&previous,&proposed)).await.map_err(|_|ApiError::new("native_unavailable","preferences","本机设置操作未完成"))?;
         if let Err(error)=native{self.inner.lock().unwrap().settings_pending=None;return Err(error);}
+        let shortcut_changed = next.shortcut != old.shortcut;
         let result=self.db_write(DbCommand::SavePreferences{next:next.clone(),expected_version:expected},guard,DbPriority::Normal).await;
         if result.is_err(){let hub=Arc::clone(self);let previous=next;let proposed=old;
             let rollback=tokio::task::spawn_blocking(move||hub.apply_native_preferences(&previous,&proposed)).await;
             if !matches!(rollback,Ok(Ok(()))){self.capture_available.store(false,std::sync::atomic::Ordering::SeqCst);self.inner.lock().unwrap().settings_pending=None;return Err(ApiError::new("settings_rollback_failed","native","设置未保存且本机恢复未确认，请重启后核对快捷键与自启动状态"));}
         }
-        {let mut i=self.inner.lock().unwrap();if i.settings_pending.as_deref()==Some(&reservation){i.settings_pending=None;}}
+        {
+            let mut i=self.inner.lock().unwrap();
+            if result.is_ok() && shortcut_changed {
+                i.onboarding.shortcut_presses = 0;
+                i.onboarding.hotkey_since = Some(std::time::Instant::now());
+            }
+            if i.settings_pending.as_deref()==Some(&reservation){i.settings_pending=None;}
+        }
         db_wire(result?)
     }
     fn apply_native_preferences(&self,old:&Preferences,next:&Preferences)->Result<()> {

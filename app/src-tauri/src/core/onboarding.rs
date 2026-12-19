@@ -14,7 +14,9 @@ impl OnboardingStep {
     }
 }
 impl OnboardingLesson {
-    pub fn mode_id(self) -> &'static str { match self { Self::Chat => "chat", Self::Document => "document" } }
+    // These two wire names are stable progress slots for existing installations.
+    // A new recording uses the current instruction, never a renamed historical snapshot.
+    pub fn mode_id(self) -> &'static str { match self { Self::Chat => "auto", Self::Document => "checklist" } }
 }
 
 /// Progress only: no transcripts, credentials, target text or fake service receipts.
@@ -28,6 +30,10 @@ pub struct OnboardingProgress {
     pub completed_at: Option<String>,
 }
 impl OnboardingProgress {
+    pub fn has_required_practice(&self) -> bool {
+        self.completed_lessons.contains(&OnboardingLesson::Chat)
+    }
+
     pub fn new_install(fresh: bool) -> Self {
         Self { version: 1, auto_show: fresh, step: OnboardingStep::Welcome, completed_lessons: Vec::new(), completed_at: None }
     }

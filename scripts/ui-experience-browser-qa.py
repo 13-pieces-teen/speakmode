@@ -210,7 +210,7 @@ def acceptance(browser, args, rows, errors, external):
     def nav(page):
         nav=page.get_by_role("navigation",name="主导航")
         buttons=nav.get_by_role("button")
-        expect(buttons).to_have_text(["首页","历史记录","场合","词典","个性化","设置"])
+        expect(buttons).to_have_text(["首页","历史记录","快捷指令","词典","个性化","设置"])
         boxes=[b.bounding_box() for b in buttons.all()]
         assert max(b["y"] for b in boxes)-min(b["y"] for b in boxes)<2,boxes
         assert max(b["width"] for b in boxes)-min(b["width"] for b in boxes)<2,boxes
@@ -360,8 +360,8 @@ def acceptance(browser, args, rows, errors, external):
 
     def draft(page):
         nav = page.locator(".main-nav")
-        nav.get_by_role("button", name="场合", exact=True).click()
-        page.get_by_role("button", name="新建自定义场合").click()
+        nav.get_by_role("button", name="快捷指令", exact=True).click()
+        page.get_by_role("button", name="新建自定义指令").click()
         field = page.locator("#personal-mode-name")
         field.fill("草稿 A")
         layouts = page.locator(".mode-base-options").get_by_role("radio")
@@ -415,8 +415,8 @@ def acceptance(browser, args, rows, errors, external):
     def panels(page):
         page.get_by_role("button",name="查看与调整",exact=True).click()
         expect(page.locator(".history-detail")).to_be_visible()
-        mode=page.get_by_role("button",name="换种整理",exact=True)
-        mode.click();heading=page.get_by_role("heading",name="选择成稿场合",exact=True)
+        mode=page.get_by_role("button",name="快捷改写",exact=True)
+        mode.click();heading=page.get_by_role("heading",name="选择改写指令",exact=True)
         expect(heading).to_be_focused();assert in_view(heading)
         page.locator(".history-mode-panel").get_by_role("button",name="取消",exact=True).click()
         expect(mode).to_be_focused();assert in_view(mode)
@@ -425,7 +425,7 @@ def acceptance(browser, args, rows, errors, external):
         expect(heading).to_be_focused();assert in_view(heading)
         page.get_by_role("button",name="取消纠正",exact=True).click()
         expect(correction).to_be_focused()
-        page.locator(".history-more > summary").click()
+        page.get_by_role("button",name="版本与操作",exact=True).click()
         delete=page.get_by_role("button",name="删除记录",exact=True)
         delete.click();heading=page.get_by_role("heading",name="删除这条口述？",exact=True)
         expect(heading).to_be_focused();assert in_view(heading)
@@ -436,10 +436,13 @@ def acceptance(browser, args, rows, errors, external):
 
     def delayed_cancel(page):
         page.get_by_role("button",name="查看与调整",exact=True).click()
-        mode=page.get_by_role("button",name="换种整理",exact=True)
+        mode=page.get_by_role("button",name="快捷改写",exact=True)
         mode.click()
         page.get_by_role("button",name="生成候选",exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingRewrite.length===1")
+        expect(page.get_by_role("radiogroup",name="本条改写指令").get_by_role("radio").first).to_be_disabled()
+        expect(page.get_by_role("combobox",name="本条成稿语言")).to_be_disabled()
+        expect(page.locator(".history-rewrite-footer [role=status]")).to_be_focused()
         page.locator(".history-mode-panel").get_by_role("button",name="取消",exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingCancel.length===1")
         expect(mode).to_be_enabled()
@@ -447,7 +450,7 @@ def acceptance(browser, args, rows, errors, external):
         # closes immediately or awaits the old cancellation acknowledgement.
         if mode.get_attribute("aria-expanded")=="true":mode.click()
         mode.click()
-        heading=page.get_by_role("heading",name="选择成稿场合",exact=True)
+        heading=page.get_by_role("heading",name="选择改写指令",exact=True)
         expect(heading).to_be_focused()
         before=heading.bounding_box()
         page.evaluate("window.__speakmodeQA.pendingCancel.splice(0).forEach(f=>f());window.__speakmodeQA.pendingRewrite.splice(0).forEach(f=>f())")
@@ -481,12 +484,52 @@ def acceptance(browser, args, rows, errors, external):
 
     many=fixture()
     many["snapshot"]["modes"] += [{"id":f"ui-personal-{i}","name":f"研究访谈整理：保留条件与否定 {i:02d}","baseMode":"structure","rules":"按访谈问题组织内容，保留原有条件，不推测未表达的观点。","revision":1,"builtin":False} for i in range(10)]
+    def shortcuts(page):
+        nav=page.get_by_role("navigation",name="主导航")
+        assert in_view(page.locator(".latest-commands")), "Quick rewrites must be reachable on first view"
+        nav.get_by_role("button",name="快捷指令",exact=True).click()
+        page.get_by_role("button",name="设置快捷键",exact=True).click()
+        mode=page.get_by_role("combobox",name="指令快捷键",exact=True)
+        def choose(name):
+            mode.click()
+            page.get_by_role("option",name=name,exact=True).click()
+        def bind():
+            page.get_by_role("button",name="绑定",exact=True).click()
+        def bindings():
+            return page.evaluate("window.__speakmodeQA.fixture.snapshot.preferences.commandShortcuts")
+        choose("给 AI 的任务")
+        page.get_by_role("combobox",name="指令组合键",exact=True).click()
+        page.get_by_role("option",name="Ctrl + Shift + F4",exact=True).click()
+        page.evaluate("window.__speakmodeQA.failNextPreference=true")
+        bind()
+        expect(page.locator('[data-setting-feedback="commandShortcuts"]')).to_have_attribute("data-feedback-state","error")
+        assert not bindings()
+        bind()
+        bound=page.get_by_role("list",name="已绑定的指令快捷键")
+        expect(bound).to_contain_text("给 AI 的任务")
+        assert bindings()=={"F4":"ai_task"}
+        choose("研究访谈整理：保留条件与否定 09")
+        expect(page.get_by_role("combobox",name="指令组合键",exact=True)).to_contain_text("F1")
+        bind()
+        expect(bound.get_by_role("listitem")).to_have_count(2)
+        assert bindings()=={"F4":"ai_task","F1":"ui-personal-9"}
+        nav.get_by_role("button",name="首页",exact=True).click()
+        expect(page.locator(".home-mode-trigger")).to_have_count(0)
+        nav.get_by_role("button",name="设置",exact=True).click()
+        expect(bound.get_by_role("listitem")).to_have_count(2)
+        page.get_by_role("button",name="解除给 AI 的任务快捷键").click()
+        expect(bound.get_by_role("listitem")).to_have_count(1)
+        assert bindings()=={"F1":"ui-personal-9"}
+        assert not page.evaluate("window.__speakmodeQA.ledger.some(r=>['session.start','mode.setDefault','history.rewrite'].includes(r.name))")
+        return bindings()
+    case("command-shortcuts",shortcuts,800,660,many)
+
     def compact_modes(page):
         page.get_by_role("navigation",name="主导航").get_by_role("button",name="设置",exact=True).click()
-        chooser=page.get_by_role("combobox",name="新口述默认场合",exact=True)
+        chooser=page.get_by_role("combobox",name="新口述默认指令",exact=True)
         chooser.click()
         options=page.get_by_role("option")
-        expect(options).to_have_count(15)
+        expect(options).to_have_count(14)
         labels=options.all_inner_texts()
         assert len([name for name in labels if "研究访谈整理" in name])==10,labels
         options_data=options.evaluate_all("nodes=>nodes.map(e=>({text:e.textContent,width:e.clientWidth,scrollWidth:e.scrollWidth}))")

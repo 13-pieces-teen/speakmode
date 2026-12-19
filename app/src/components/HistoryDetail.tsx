@@ -1,13 +1,13 @@
 import {Fragment,useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
-import {Button,Select,TextArea} from '@radix-ui/themes';
+import {Button,DropdownMenu,Select,TextArea} from '@radix-ui/themes';
 import {ArrowLeftIcon,ChevronDownIcon,ChevronUpIcon,ClockIcon,InfoCircledIcon,Pencil2Icon,ReaderIcon,ResetIcon,TimerIcon,TrashIcon} from '@radix-ui/react-icons';
 import {characterDiff,type Candidate,type Dictation,type Mode} from '../model';
-import {ModeBadge,ModeSelector,RecordText} from './ui';
+import {ModeBadge,ModeIcon,ModeSelector,RecordText} from './ui';
 import {CopyAction} from './CopyAction';
 import {HistoryReader,findMatches} from './HistoryReader';
 import {focusInView} from './focusInView';
 import {useModes} from '../hooks/useModes';
-import {isPersonalMode} from '../modes';
+import {quickCommands,isPersonalMode} from '../modes';
 import {useDictations} from '../hooks/useDictations';
 import {useDesktop} from '../services/DesktopProvider';
 import {errorMessage} from '../services/bridge';
@@ -23,10 +23,16 @@ function WritingReference({receipt}:{receipt:WritingReceipt}) {
  const scene={general:'按内容判断',chat:'聊天消息',document:'文档写作',email:'邮件沟通',technical:'技术沟通'}[receipt.scene];
  return <p className="history-writing-reference">成稿参考：{[scene,receipt.language==='english'?'英文成稿':'跟随口述语言',receipt.contextUsed?'已参考输入位置':''].filter(Boolean).join(' · ')}</p>;
 }
-interface Props {record:Dictation;onBack:()=>void;keyword?:string}
-export function HistoryDetail({record,onBack,keyword=''}:Props) {
- const actions=useDictations(),desktop=useDesktop(),{findMode}=useModes(),navigation=useNavigationGuard();
- const [compareOpen,setCompareOpen]=useState(false),[modeOpen,setModeOpen]=useState(false),[draftMode,setDraftMode]=useState<Mode>(record.mode),[candidate,setCandidate]=useState<Candidate|null>(null);
+export interface HistoryRewriteRequest {id:string;mode:Mode;token:string}
+interface Props {
+ record:Dictation;onBack:()=>void;keyword?:string;
+ rewriteRequest?:HistoryRewriteRequest|null;onRewriteHandled?:(token:string)=>void;
+}
+export function HistoryDetail({record,onBack,keyword='',rewriteRequest,onRewriteHandled}:Props) {
+ const actions=useDictations(),desktop=useDesktop(),{findMode,modes}=useModes(),navigation=useNavigationGuard();
+ const [extra,setExtra]=useState<'compare'|'versions'|'reference'|null>(null);
+ const compareOpen=extra==='compare';
+ const [modeOpen,setModeOpen]=useState(false),[draftMode,setDraftMode]=useState<Mode>(record.mode),[candidate,setCandidate]=useState<Candidate|null>(null);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(''),[editing,setEditing]=useState(false),[editText,setEditText]=useState(''),[deleteOpen,setDeleteOpen]=useState(false);
  const [correcting,setCorrecting]=useState(false);
  const [confirmedContext,setConfirmedContext]=useState<ConfirmedContext|undefined>(record.detail?.output?.confirmedContext);
@@ -38,9 +44,17 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
  const run=useRef(0),recordRef=useRef(record),actionsRef=useRef(actions),busyRef=useRef(false),heading=useRef<HTMLHeadingElement>(null),editor=useRef<HTMLTextAreaElement>(null);
  const modeTrigger=useRef<HTMLButtonElement>(null),recoveryTrigger=useRef<HTMLButtonElement>(null),candidateTrigger=useRef<HTMLButtonElement|null>(null),correctionTrigger=useRef<HTMLButtonElement>(null),deleteTrigger=useRef<HTMLButtonElement>(null);
  const modeHeading=useRef<HTMLHeadingElement>(null),deleteHeading=useRef<HTMLHeadingElement>(null),candidateHeading=useRef<HTMLHeadingElement>(null);
+ const rewriteStatus=useRef<HTMLSpanElement>(null),secondaryActions=useRef<HTMLDivElement>(null);
  recordRef.current=record;actionsRef.current=actions;
- const panelId=useId(),candidateId=useId(),compareId=useId(),correctionId=useId(),deleteId=useId();
+ const versionsId=useId(),referenceId=useId();
+ const panelId=useId(),candidateId=useId(),compareId=useId(),correctionId=useId(),deleteId=useId(),quickHintId=useId();
+ const handledRewrite=useRef<string|null>(null);
  const output=record.detail?.output,source=record.detail?.source;
+ const reference=output?.writingReceipt?.personalization;
+ const referenceCleared=Boolean(output?.writingReceipt?.referenceCleared||reference?.referenceCleared);
+ const missingMode=isPersonalMode(draftMode)&&!findMode(draftMode);
+ const requiresConfirmation=record.modified||Boolean(output?.confirmedContext);
+ const rewriteDisabled=Boolean(busy)||Boolean(candidate)||editing||correcting||!source?.complete;
  const currentText=useMemo(()=>record.current.join('\n\n'),[record.current]);
  const originalText=useMemo(()=>record.source.join('\n\n'),[record.source]);
  const canSwitch=Boolean(output && source);
@@ -60,7 +74,21 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
  const dirty=(editing&&editText!==editBaseline.current.current.join('\n\n'))||candidate!==null;
  const mounted=useRef(true);
  useEffect(()=>{mounted.current=true;focusInView(heading.current);return()=>{mounted.current=false;run.current++;const runId=candidateRunId.current;candidateRunId.current=null;if(runId)void actionsRef.current.cancelCandidate(record.id,runId).catch(()=>{});navigation.register(null);};},[record.id,navigation.register]);
- useEffect(()=>{if(modeOpen)focusInView(modeHeading.current);},[modeOpen]);
+ useEffect(()=>{
+  const title=modeHeading.current;
+  if(!modeOpen||!title)return;
+  title.focus({preventScroll:true});
+  // Show the choices and their action together, without jumping past the trigger.
+  const panel=title.closest('section');
+  if(panel)panel.scrollIntoView({block:'nearest',inline:'nearest'});
+ },[modeOpen]);
+ useEffect(()=>{
+  // The submit button becomes disabled. Keep keyboard focus inside the panel for Escape and Tab.
+  if(modeOpen&&busy==='candidate')rewriteStatus.current?.focus({preventScroll:true});
+ },[modeOpen,busy]);
+ useEffect(()=>{
+  if(extra)secondaryActions.current?.scrollIntoView({block:'nearest',inline:'nearest'});
+ },[extra]);
  useEffect(()=>{if(deleteOpen)focusInView(deleteHeading.current);},[deleteOpen]);
  useEffect(()=>{if(candidate)focusInView(candidateHeading.current);},[candidate]);
  const saveEdit=useCallback(async()=>{if(!editText.trim())throw new Error('结果不能为空。');const current=editBaseline.current;await actionsRef.current.edit(current,[{id:crypto.randomUUID(),text:editText,sourceRefs:[]}]);if(mounted.current){setEditing(false);setNotice('已保存手动修改，可撤销；其他应用中的内容未改变。');}},[editText]);
@@ -77,8 +105,45 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
  function guarded(action:()=>void){navigation.request(action);}
  function closeCorrection(){setCorrecting(false);requestAnimationFrame(()=>focusInView(correctionTrigger.current));}
  function closeDelete(){setDeleteOpen(false);requestAnimationFrame(()=>focusInView(deleteTrigger.current));}
- async function closeMode(){setModeOpen(false);const cancellation=busy==='candidate'?cancelCandidate():undefined;const generation=run.current;requestAnimationFrame(()=>{if(mounted.current&&run.current===generation)focusInView(modeTrigger.current);});await cancellation;}
- async function generate(mode=draftMode){const generation=++run.current;const runId=crypto.randomUUID();candidateTrigger.current=modeTrigger.current;candidateRunId.current=runId;setCandidate(null);setCandidateText('');setCandidateBaseline(record.current.join('\n\n'));setBusy('candidate');setError('');setNotice('');try{const next=await actions.generate(record,mode,runId,confirmedContext);if(mounted.current&&run.current===generation&&candidateRunId.current===runId){setCandidateText(next.texts.join('\n\n'));setCandidate(next);setModeOpen(false);}}catch(e){if(mounted.current&&run.current===generation)setError(errorMessage(e));}finally{if(mounted.current&&run.current===generation)setBusy('');}}
+ function openMode(mode:Mode=isPersonalMode(record.mode)&&!findMode(record.mode)?'自动':record.mode){
+  setDraftMode(mode);
+  setConfirmedContext(output?.confirmedContext);
+  setNotice('');setError('');setDeleteOpen(false);setModeOpen(true);
+ }
+ // Home only preselects an instruction. Even on retry or StrictMode replay
+ // the paid rewrite must originate from a button in the detail view.
+ useEffect(()=>{
+  if(!rewriteRequest||rewriteRequest.id!==record.id||handledRewrite.current===rewriteRequest.token)return;
+  handledRewrite.current=rewriteRequest.token;
+  onRewriteHandled?.(rewriteRequest.token);
+  if(editing||correcting||candidate||busy)return;
+  if(!source?.complete){setError('识别稿尚不完整，暂时无法改写。');return;}
+  openMode(rewriteRequest.mode);
+ },[rewriteRequest,onRewriteHandled,record.id,source?.complete,editing,correcting,candidate,busy]);
+ function quickRewrite(mode:Mode){
+  if(rewriteDisabled||!desktop.available||modeOpen)return;
+  openMode(mode);
+  // An adopted/edited draft may include material absent from the speech.
+  if(!requiresConfirmation)void generate(mode,undefined);
+ }
+ async function closeMode(){setModeOpen(false);setError('');setConfirmedContext(output?.confirmedContext);const cancellation=busy==='candidate'?cancelCandidate():undefined;const generation=run.current;requestAnimationFrame(()=>{if(mounted.current&&run.current===generation)focusInView(modeTrigger.current);});await cancellation;}
+ async function generate(mode:Mode,context?:ConfirmedContext){
+  if(busy||!source?.complete||!desktop.available)return;
+  const generation=++run.current,runId=crypto.randomUUID();
+  candidateTrigger.current=modeTrigger.current;candidateRunId.current=runId;
+  setCandidate(null);setCandidateText('');setCandidateBaseline(record.current.join('\n\n'));
+  setBusy('candidate');setError('');setNotice('');
+  try{
+   const next=await actions.generate(record,mode,runId,context);
+   if(!mounted.current||run.current!==generation||candidateRunId.current!==runId)return;
+   if(next.native.id!==runId||next.native.sessionId!==record.id||next.native.sourceRevisionId!==record.sourceRevisionId||next.baseRevision!==record.revision)
+    throw new Error('这条候选的来源或版本已变化，请重新打开核对。');
+   setCandidateText(next.texts.join('\n\n'));setCandidate(next);setModeOpen(false);
+  }catch(e){
+   if(mounted.current&&run.current===generation)setError(errorMessage(e));
+   if(candidateRunId.current===runId){candidateRunId.current=null;void actionsRef.current.cancelCandidate(record.id,runId).catch(()=>{});}
+  }finally{if(mounted.current&&run.current===generation)setBusy('');}
+ }
  async function reviewRecovery(){
   if(!reviewableRecovery||busyRef.current||candidateRunId.current)return;
   busyRef.current=true;const generation=++run.current,runId=crypto.randomUUID(),owner=recoveryOwner;
@@ -108,7 +173,12 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
  function chooseSource(id:string){setRestoreSource(id);const next=source?.items.find(i=>i.id===id);setSourceSelection(next&&source?captureRestoreSelection({id:next.id,text:next.text,revisionId:source.id},0,next.text.length):null);setTargetSelection(null);}
  function selectSource(textarea:HTMLTextAreaElement){setSourceSelection(sourceText?captureRestoreSelection(sourceText,textarea.selectionStart,textarea.selectionEnd):null);}
  function selectTarget(textarea:HTMLTextAreaElement){setTargetSelection(targetText?captureRestoreSelection(targetText,textarea.selectionStart,textarea.selectionEnd):null);}
- function toggleComparison(){if(compareOpen){setRestoreBlock('');setRestoreSource('');setSourceSelection(null);setTargetSelection(null);}setCompareOpen(!compareOpen);}
+ function toggleExtra(next:NonNullable<typeof extra>){
+  if(compareOpen){setRestoreBlock('');setRestoreSource('');setSourceSelection(null);setTargetSelection(null);}
+  setDeleteOpen(false);
+  setExtra(extra===next?null:next);
+ }
+ function toggleComparison(){toggleExtra('compare');}
  const fullDiff=useMemo(()=>compareOpen?characterDiff(record.source.join('\n\n'),record.current.join('\n\n')):null,[compareOpen,record.source,record.current]);
  const showDiff=(segments:ReturnType<typeof characterDiff>['source'],className:string)=>segments.map((segment,i)=>segment.changed?<mark className={className} key={i}>{segment.text}</mark>:<Fragment key={i}>{segment.text}</Fragment>);
  const editTrigger=useRef<HTMLButtonElement>(null);
@@ -127,7 +197,7 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
  }
  function submitEdit(){
   if(!canSaveEdit)return;
-  void perform('edit',saveEdit,'已保存修改，可在更多操作中撤销。')
+  void perform('edit',saveEdit,'已保存修改，可在「版本与操作」中撤销。')
    .then(()=>requestAnimationFrame(()=>focusInView(editTrigger.current)))
    .catch(()=>{});
  }
@@ -182,24 +252,45 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
   <div className="history-quick-actions">
    <Button ref={editTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} onClick={startEdit}><Pencil2Icon/>手动修改</Button>
    <Button ref={correctionTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!output} aria-expanded={correcting} aria-controls={correctionId} onClick={()=>{setCorrecting(true);setSourceView(false);setModeOpen(false);setDeleteOpen(false);setNotice('');setError('');}}><ReaderIcon/>纠正词条</Button>
-    <Button ref={modeTrigger} size="2" variant="soft" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting||!source?.complete} aria-expanded={modeOpen} aria-controls={panelId} onClick={()=>{setDraftMode(isPersonalMode(record.mode)&&!findMode(record.mode)?'自动':record.mode);setDeleteOpen(false);setModeOpen(!modeOpen);}}>换种整理{modeOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
+   <Button ref={modeTrigger} size="2" variant="soft" disabled={rewriteDisabled} aria-expanded={modeOpen} aria-controls={panelId} onClick={()=>modeOpen?void closeMode():openMode()}>快捷改写{modeOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
+   {!modeOpen&&output&&source?.complete&&!candidate&&!editing&&!correcting&&<div className="history-direct-rewrites" role="group" aria-label="常用改写指令">
+    <p id={quickHintId}>{requiresConfirmation?'选择指令后，先核对识别稿与改写设置。':'点击指令，调用文字服务改写识别稿并预览。'}</p>
+    {quickCommands.map(mode=><Button key={mode.id} size="2" variant="outline" disabled={rewriteDisabled||!desktop.available}
+     aria-describedby={quickHintId} onClick={()=>quickRewrite(mode.id)}><ModeIcon mode={mode.id}/>{mode.name}</Button>)}
+    {modes.length>0&&<DropdownMenu.Root>
+     <DropdownMenu.Trigger>
+      <Button size="2" variant="ghost" color="gray" disabled={rewriteDisabled||!desktop.available}>我的指令<ChevronDownIcon/></Button>
+     </DropdownMenu.Trigger>
+     <DropdownMenu.Content className="history-custom-menu" align="end" aria-label="我的指令">
+      {modes.map(mode=><DropdownMenu.Item key={mode.id} onSelect={()=>openMode(mode.id)}>{mode.name}</DropdownMenu.Item>)}
+     </DropdownMenu.Content>
+    </DropdownMenu.Root>}
+   </div>}
   </div>
-  <details className="history-more"><summary>更多操作与本次参考</summary>
-   <aside className="history-tools" aria-label="本条记录操作"><div className="history-tool-group"><h3 className="history-tool-label">成稿场合</h3><ModeBadge mode={record.mode} resolved={record.resolved} name={record.modeName} sourceState={record.sourceState} receipt={output?.writingReceipt}/>{output?.writingReceipt&&!output.rewriteFallback&&record.sourceState!=='source'&&<WritingReference receipt={output.writingReceipt}/>} {record.modeInstructions&&<details className="history-mode-snapshot"><summary>{record.sourceState==='model'?'本次使用的规则':'本次配置的规则'} · v{record.modeVersion}</summary><p>{record.modeInstructions}</p></details>}
-   </div>
-   <div className="history-tool-group history-version-tools">
-    <h3 className="history-tool-label">本地版本</h3>
-    <span className="history-version-summary">{record.change||'初始版本'}</span>
-    <Button size="2" variant="ghost" disabled={!record.undoAvailable||Boolean(busy)||Boolean(candidate)||editing||correcting} onClick={()=>void perform('undo',()=>actions.undo(record),'已撤销上次本地修改。').catch(()=>{})}><ResetIcon/>撤销上次修改</Button>
-    {!record.temporary&&<Button ref={deleteTrigger} size="2" variant="ghost" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting} aria-expanded={deleteOpen} aria-controls={deleteId} onClick={()=>{setModeOpen(false);setDeleteOpen(!deleteOpen);}}><TrashIcon/>删除记录</Button>}
-   </div></aside>
-  {output?.confirmedContext&&<ConfirmationSummary context={output.confirmedContext}/>}
-  </details>
-  {output?.writingReceipt&&(output.writingReceipt.personalization||output.writingReceipt.referenceCleared)&&<PersonalizationReference reference={output.writingReceipt.personalization} cleared={output.writingReceipt.referenceCleared}/>}
   {correcting&&<div id={correctionId}><TermCorrectionPanel record={record} onClose={closeCorrection} onSaved={message=>{closeCorrection();setNotice(message);}}/></div>}
-  <p className="history-local-status" role="status" aria-live="polite">{busy==='candidate'?'正在生成候选…':busy==='recoveryCandidate'?'正在读取已有候选…':busy?'正在保存…':notice}</p>{error&&<p className="inline-error" role="alert">{error}</p>}
-  {deleteOpen&&<section id={deleteId} className="history-mode-panel history-delete-panel" aria-labelledby={`${deleteId}-title`}><h3 id={`${deleteId}-title`} ref={deleteHeading} tabIndex={-1} className="section-title">删除这条口述？</h3><p className="history-secondary">将删除这条记录的正文与版本，今日使用量不会扣除。</p><div className="history-panel-actions"><Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={closeDelete}>保留</Button><Button color="red" disabled={Boolean(busy)} onClick={()=>void perform('delete',async()=>{await actions.remove(record.id);onBack();},'').catch(()=>{})}>删除记录</Button></div></section>}
-  {modeOpen&&<section id={panelId} className="history-mode-panel" aria-labelledby={`${panelId}-title`}><h3 id={`${panelId}-title`} ref={modeHeading} tabIndex={-1} className="section-title">选择成稿场合</h3><p className="history-secondary">先生成候选，再决定是否采用。新口述默认设置保持不变。</p><ModeSelector value={draftMode} onChange={setDraftMode} label="本条候选的使用场合"/>{source&&<ConfirmedContextEditor key={source.id} source={source} value={confirmedContext} onChange={setConfirmedContext} disabled={Boolean(busy)}/>}<div className="history-panel-actions"><Button variant="ghost" color="gray" onClick={()=>void closeMode()}>取消</Button><Button loading={busy==='candidate'} disabled={!desktop.available||Boolean(busy)} onClick={()=>void generate()}>生成候选</Button></div></section>}
+  {!modeOpen&&<>
+   <p className="history-local-status" role="status">{busy==='candidate'?'正在生成候选…':busy==='recoveryCandidate'?'正在读取已有候选…':busy?'正在保存…':notice}</p>
+   {error&&<p className="inline-error" role="alert">{error}</p>}
+  </>}
+  {modeOpen&&<section id={panelId} className="history-mode-panel history-rewrite" aria-labelledby={`${panelId}-title`}
+    onKeyDown={event=>{
+     if(event.key!=='Escape'||event.nativeEvent.isComposing||event.defaultPrevented||
+       (event.target as Element).closest('input,textarea,[role="listbox"]')||document.querySelector('[role="listbox"]'))return;
+     event.preventDefault();event.stopPropagation();void closeMode();
+    }}>
+   <h3 id={`${panelId}-title`} ref={modeHeading} tabIndex={-1} className="section-title">选择改写指令</h3>
+   <ModeSelector value={draftMode} initialMode={record.mode} onChange={setDraftMode} disabled={Boolean(busy)} label="本条改写指令"/>
+   {record.modified&&<p className="history-rewrite-note">改写以识别稿为准，成稿中的修改不会自动带入。请核对后再保存。</p>}
+   {source&&<ConfirmedContextEditor key={source.id} source={source} value={confirmedContext} onChange={setConfirmedContext} disabled={Boolean(busy)}/>}
+   {error&&<p className="inline-error" role="alert">{error}</p>}
+   <div className="history-rewrite-footer">
+    <span ref={rewriteStatus} role="status" tabIndex={-1}>{busy==='candidate'?'正在生成候选…':'调用文字服务改写识别稿，保存后才更新这条记录。'}</span>
+    <div className="history-panel-actions">
+     <Button variant="ghost" color="gray" onClick={()=>void closeMode()}>取消</Button>
+     <Button loading={busy==='candidate'} disabled={!desktop.available||Boolean(busy)||missingMode||!source?.complete} onClick={()=>void generate(draftMode,confirmedContext)}>生成候选</Button>
+    </div>
+   </div>
+  </section>}
   {candidate&&<section className="history-candidate" aria-labelledby={candidateId}>
    <div className="history-section-topline"><h3 ref={candidateHeading} tabIndex={-1} className="section-title" id={candidateId}>新候选</h3><ModeBadge mode={candidate.mode} resolved={candidate.resolved} name={candidate.modeName} sourceState="model" receipt={candidate.native.writingReceipt}/></div>
    <p className="history-secondary">先核对改动，再保存你想保留的内容。</p>
@@ -210,10 +301,37 @@ export function HistoryDetail({record,onBack,keyword=''}:Props) {
    {candidateHints.length>0&&<details className="candidate-source-reference"><summary>查看识别稿</summary><p>{record.source.join('\n\n')}</p></details>}
    <p className="history-candidate-warning">保存后更新这条记录，可撤销。其他应用中的文字需重新复制。</p>
    {stale&&<div className="candidate-review-note" role="status"><InfoCircledIcon/><p>当前版本已变化。你的草稿仍可编辑；重新生成后再保存。</p></div>}
-   <div className="history-panel-actions"><Button variant="ghost" color="gray" disabled={Boolean(busy)} onClick={()=>void cancelCandidate(true)}>取消候选</Button>{stale&&<Button variant="soft" disabled={Boolean(busy)} onClick={()=>void generate(candidate.mode)}>重新生成</Button>}<Button aria-label="保存这个版本" loading={busy==='adopt'} disabled={stale||Boolean(busy)||editing||correcting||!candidateText.trim()||Array.from(candidateText).length>80_000} onClick={()=>void perform('adopt',saveCandidate,'已保存你的选择，可撤销。').catch(()=>{})}>保存这个版本</Button></div>
+   <div className="history-panel-actions"><Button variant="ghost" color="gray" disabled={Boolean(busy)} onClick={()=>void cancelCandidate(true)}>取消候选</Button>{stale&&<Button variant="soft" disabled={Boolean(busy)} onClick={()=>void generate(candidate.mode,confirmedContext)}>重新生成</Button>}<Button aria-label="保存这个版本" loading={busy==='adopt'} disabled={stale||Boolean(busy)||editing||correcting||!candidateText.trim()||Array.from(candidateText).length>80_000} onClick={()=>void perform('adopt',saveCandidate,'已保存你的选择，可撤销。').catch(()=>{})}>保存这个版本</Button></div>
   </section>}
   {!output&&source?.complete&&<div className="history-mode-panel"><p>整理未完成，完整识别稿仍可使用。</p><Button disabled={Boolean(busy)||Boolean(candidate)} onClick={()=>void perform('source',async()=>{const saved=await desktop.command<HistoryReceipt>('result.useSource',{resultId:record.id,sessionId:record.id,expectedGeneration:record.detail?.session.generation,sourceRevisionId:source.id});desktop.acceptDetail(saved);await desktop.refresh();},'已采用识别稿，请核对后复制。').catch(()=>{})}>使用识别稿</Button></div>}
-  <Button size="2" variant="soft" color="gray" className="history-compare-toggle" aria-expanded={compareOpen} aria-controls={compareId} onClick={toggleComparison}><ReaderIcon/><strong>{compareOpen?'收起识别稿对照':'对照识别稿'}</strong><small>按需核对与恢复</small>{compareOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}</Button>
+  <div ref={secondaryActions} className="history-secondary-actions" role="group" aria-label="对照与记录信息">
+   <Button size="2" variant="ghost" color="gray" className="history-compare-toggle" aria-expanded={compareOpen} aria-controls={compareId} onClick={toggleComparison}>
+    <ReaderIcon/>对照识别稿{compareOpen?<ChevronUpIcon/>:<ChevronDownIcon/>}
+   </Button>
+   {reference&&!referenceCleared&&<Button size="2" variant="ghost" color="gray" aria-expanded={extra==='reference'} aria-controls={referenceId} onClick={()=>toggleExtra('reference')}>
+    <InfoCircledIcon/>个性化参考{extra==='reference'?<ChevronUpIcon/>:<ChevronDownIcon/>}
+   </Button>}
+   <Button size="2" variant="ghost" color="gray" aria-expanded={extra==='versions'} aria-controls={versionsId} onClick={()=>toggleExtra('versions')}>
+    <ClockIcon/>版本与操作{extra==='versions'?<ChevronUpIcon/>:<ChevronDownIcon/>}
+   </Button>
+  </div>
+  {referenceCleared&&<p className="personalization-caption">参考详情已清除。</p>}
+  {reference&&!referenceCleared&&extra==='reference'&&<section id={referenceId} className="history-reference-panel">
+   <h3 className="section-title">本次个性化参考 · v{reference.version}</h3>
+   <PersonalizationReference inline reference={reference}/>
+  </section>}
+  {extra==='versions'&&<section id={versionsId} className="history-more">
+   <aside className="history-tools" aria-label="本条记录操作"><div className="history-tool-group"><h3 className="history-tool-label">成稿指令</h3><ModeBadge mode={record.mode} resolved={record.resolved} name={record.modeName} sourceState={record.sourceState} receipt={output?.writingReceipt}/>{output?.writingReceipt&&!output.rewriteFallback&&record.sourceState!=='source'&&<WritingReference receipt={output.writingReceipt}/>} {record.modeInstructions&&<details className="history-mode-snapshot"><summary>{record.sourceState==='model'?'本次使用的规则':'本次配置的规则'} · v{record.modeVersion}</summary><p>{record.modeInstructions}</p></details>}
+   </div>
+   <div className="history-tool-group history-version-tools">
+    <h3 className="history-tool-label">本地版本</h3>
+    <span className="history-version-summary">{record.change||'初始版本'}</span>
+    <Button size="2" variant="ghost" disabled={!record.undoAvailable||Boolean(busy)||Boolean(candidate)||editing||correcting} onClick={()=>void perform('undo',()=>actions.undo(record),'已撤销上次本地修改。').catch(()=>{})}><ResetIcon/>撤销上次修改</Button>
+    {!record.temporary&&<Button ref={deleteTrigger} size="2" variant="ghost" color="gray" disabled={Boolean(busy)||Boolean(candidate)||editing||correcting} aria-expanded={deleteOpen} aria-controls={deleteId} onClick={()=>{setModeOpen(false);setDeleteOpen(!deleteOpen);}}><TrashIcon/>删除记录</Button>}
+   </div></aside>
+  {output?.confirmedContext&&<ConfirmationSummary context={output.confirmedContext}/>}
+  {deleteOpen&&<section id={deleteId} className="history-mode-panel history-delete-panel" aria-labelledby={`${deleteId}-title`}><h3 id={`${deleteId}-title`} ref={deleteHeading} tabIndex={-1} className="section-title">删除这条口述？</h3><p className="history-secondary">将删除这条记录的正文与版本，今日使用量不会扣除。</p><div className="history-panel-actions"><Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={closeDelete}>保留</Button><Button color="red" disabled={Boolean(busy)} onClick={()=>void perform('delete',async()=>{await actions.remove(record.id);onBack();},'').catch(()=>{})}>删除记录</Button></div></section>}
+  </section>}
   {fullDiff&&<section id={compareId} className="history-comparison">
    <h3 className="section-title">识别稿与当前文本</h3>
    <p className="history-secondary">高亮处是文字差异，请根据原意核对。{fullDiff.granularity==='whole'&&'文本较长或改动较多，已整体标色，不表示每个字都被改动。'}</p>

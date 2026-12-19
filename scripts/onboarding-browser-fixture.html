@@ -1,76 +1,191 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SpeakMode onboarding · synthetic IPC fixture</title></head><body><div id="root"></div>
-<details style="position:fixed;bottom:5px;left:240px;z-index:10000;background:#fff7df;border:1px solid #e8d199;border-radius:5px;padding:3px 8px;font:11px sans-serif;color:#674b14"><summary>QA · 合成 IPC 夹具 · 勿输入真实 Key</summary><button id="qa-shortcut">模拟原生快捷键信号</button><button id="qa-start-failure">下次录音启动失败</button><button id="qa-asr-failure">下次识别失败</button><button id="qa-fallback">下次使用原文回退</button><button id="qa-review-failure">下次整理复核失败</button><button id="qa-no-device">切换无麦克风</button><button id="qa-no-key">切换无 Key</button><button id="qa-reset">重置夹具</button><button id="qa-legacy">已有用户夹具</button><button id="qa-ledger">查看合成命令摘要</button><pre id="qa-ledger-output" style="max-height:160px;overflow:auto;max-width:700px"></pre></details>
+<details style="position:fixed;bottom:5px;left:240px;z-index:10000;background:#fff7df;border:1px solid #e8d199;border-radius:5px;padding:3px 8px;font:11px sans-serif;color:#674b14"><summary>QA · 合成 IPC 夹具 · 勿输入真实 Key</summary><button id="qa-shortcut">模拟原生快捷键信号</button><button id="qa-start-failure">下次录音启动失败</button><button id="qa-asr-failure">下次识别失败</button><button id="qa-save-failure">下次成稿保存失败</button><button id="qa-fallback">下次使用原文回退</button><button id="qa-review-failure">下次整理复核失败</button><button id="qa-no-device">切换无麦克风</button><button id="qa-no-key">切换无 Key</button><button id="qa-reset">重置夹具</button><button id="qa-legacy">已有用户夹具</button><button id="qa-ledger">查看合成命令摘要</button><pre id="qa-ledger-output" style="max-height:160px;overflow:auto;max-width:700px"></pre></details>
 <script type="module">
+// BEGIN SYNTHETIC IPC
 const copy=x=>structuredClone(x), key='speakmode-onboarding-owned-fixture-v1';
-const modes=[['auto','自动'],['chat','聊天消息'],['document','文档写作'],['email','邮件沟通'],['technical','技术沟通'],['light','轻整理'],['structure','结构']].map(([id,name])=>({id,name,baseMode:id==='light'?'light':id==='structure'?'structure':'auto',rules:'',revision:1,builtin:true}));
-const initial=()=>({sequence:1,preferences:{version:1,shortcut:'alt_right',microphoneId:null,language:'auto',defaultModeId:'auto',deliveryMode:'direct',softVoiceEnabled:false,appWriting:{enabled:true,inputContextEnabled:false,outputLanguage:'asSpoken',overrides:[]},keepHistory:true,launchAtLogin:false},onboarding:{active:false,shortcutPresses:0,progress:{version:1,autoShow:true,step:'welcome',completedLessons:[],completedAt:null}},modes,dictionary:{version:1,entries:[]},usage:{date:'2026-10-18',count:0,sourceCharCount:0,captureDurationMs:0},provider:{configured:true,credentialConfigured:true,status:'configuredUnverified',config:{version:1,provider:'aliyun',region:'beijing',workspace:null,asrModel:'qwen3-asr-flash-realtime',rewriteModel:'qwen3.8-flash',adapterVersion:'qwen-realtime-v1'},modelCatalog:{asr:[{id:'qwen3-asr-flash-realtime',label:'Qwen3 实时识别',implemented:true,adapterVersion:'qwen-realtime-v1',recognitionLanguages:['zh','en']}],rewrite:[{id:'qwen3.8-flash',label:'Qwen3.8 Flash',implemented:true,jsonSchema:true}]}},session:null,recovery:null,temporaryResult:null,capabilities:{recording:true,history:true,dictionary:true,customModes:true}});
-const q=window.__onboardingQA={snapshot:JSON.parse(localStorage.getItem(key)||'null')||initial(),ledger:[],details:{},channel:null,startFailure:false,asrFailure:false,fallback:false,noDevice:false};
+const modes=[['auto','智能整理'],['checklist','列成清单'],['ai_task','给 AI 的任务'],['chat','聊天消息'],['document','文档写作'],['email','写成邮件'],['technical','技术沟通'],['light','轻整理'],['structure','结构']].map(([id,name])=>({id,name,baseMode:id==='light'?'light':id==='structure'?'structure':'auto',rules:'',revision:1,builtin:true}));
+const initial=()=>({sequence:1,preferences:{version:1,shortcut:'alt_right',commandShortcuts:{},microphoneId:null,language:'auto',defaultModeId:'auto',deliveryMode:'direct',softVoiceEnabled:false,appWriting:{enabled:true,inputContextEnabled:false,outputLanguage:'asSpoken',overrides:[]},keepHistory:true,launchAtLogin:false},onboarding:{active:false,shortcutPresses:0,progress:{version:1,autoShow:true,step:'welcome',completedLessons:[],completedAt:null}},modes,dictionary:{version:1,entries:[]},usage:{date:'2026-10-18',count:0,sourceCharCount:0,captureDurationMs:0},provider:{configured:true,credentialConfigured:true,status:'configuredUnverified',config:{version:1,provider:'aliyun',region:'beijing',workspace:null,asrModel:'qwen3-asr-flash-realtime',rewriteModel:'qwen3.8-flash',adapterVersion:'qwen-realtime-v1'},modelCatalog:{asr:[{id:'qwen3-asr-flash-realtime',label:'Qwen3 实时识别',implemented:true,adapterVersion:'qwen-realtime-v1',recognitionLanguages:['zh','en']}],rewrite:[{id:'qwen3.8-flash',label:'Qwen3.8 Flash',implemented:true,jsonSchema:true}]}},session:null,recovery:null,temporaryResult:null,capabilities:{recording:true,history:true,dictionary:true,customModes:true}});
+const q=window.__onboardingQA={snapshot:JSON.parse(localStorage.getItem(key)||'null')||initial(),ledger:[],details:{},channel:null,startFailure:false,asrFailure:false,saveFailure:false,fallback:false,noDevice:false,reviewFailure:false,unknown:[]};
+const fresh=new URLSearchParams(location.search).has('qaFresh');
+if(fresh)q.snapshot=initial();
 q.snapshot.session=null;q.snapshot.onboarding.active=false;
-const qaStep=new URLSearchParams(location.search).get('qaStep');if(['chat','document'].includes(qaStep)){q.snapshot=initial();q.snapshot.onboarding.progress.step=qaStep;if(qaStep==='document')q.snapshot.onboarding.progress.completedLessons=['chat'];}
+const qaStep=new URLSearchParams(location.search).get('qaStep');if(['setup','shortcut','chat','document'].includes(qaStep)){q.snapshot=initial();q.snapshot.onboarding.progress.step=qaStep;if(qaStep==='document')q.snapshot.onboarding.progress.completedLessons=['chat'];}
 q.snapshot.provider.config.rewriteProvider??='aliyun';q.snapshot.provider.config.rewriteEndpoint??=null;
 const fixtureCatalog=[{id:'aliyun',label:'阿里云百炼',...copy(q.snapshot.provider.modelCatalog)},
  {id:'google',label:'Google（录音后转写）',asr:[{id:'synthetic-google-transcribe',label:'Google 测试转写（合成夹具）',implemented:true,adapterVersion:'synthetic-google-v1'}],rewrite:[]},
  ...[['deepseek','DeepSeek','deepseek-flash'],['kimi','Kimi','kimi-k2.6'],['zhipu','智谱','glm-4.7'],['openai','OpenAI','gpt-5.4-mini']].map(([id,label,model])=>({id,label,asr:[],rewrite:[{id:model,label:model,implemented:true}]})),
  {id:'custom',label:'自定义兼容服务',asr:[],rewrite:[]}];
-q.snapshot.provider.providerCatalog=fixtureCatalog;
+q.snapshot.provider.providerCatalog=window.__onboardingProviderCatalog??fixtureCatalog;
+if(fresh){
+ const provider=q.snapshot.provider,aliyun=provider.providerCatalog.find(entry=>entry.id==='aliyun');
+ provider.modelCatalog={asr:copy(aliyun.asr),rewrite:copy(aliyun.rewrite)};
+ Object.assign(provider.config,{provider:'aliyun',rewriteProvider:'aliyun',rewriteEndpoint:null,
+  workspace:null,region:null,asrModel:aliyun.asr[0].id,adapterVersion:aliyun.asr[0].adapterVersion,
+  rewriteModel:aliyun.rewrite[0].id});
+ Object.assign(provider,{configured:false,status:'unconfigured',credentialConfigured:false,
+  asrCredentialConfigured:false,rewriteCredentialConfigured:false});
+}
 const providerScope=stage=>{const c=q.snapshot.provider.config,id=stage==='asr'?c.provider:c.rewriteProvider;return id==='aliyun'?`${id}:${c.region}:${c.workspace||'default'}`:id==='custom'?`${id}:${c.rewriteEndpoint}`:id;};
 q.accounts=new Set(['asr','rewrite'].filter(stage=>q.snapshot.provider[`${stage}CredentialConfigured`]??q.snapshot.provider.credentialConfigured).map(providerScope));
-const updateProviderStatus=()=>{const p=q.snapshot.provider;p.asrCredentialConfigured=q.accounts.has(providerScope('asr'));p.rewriteCredentialConfigured=q.accounts.has(providerScope('rewrite'));p.configured=p.credentialConfigured=p.asrCredentialConfigured&&p.rewriteCredentialConfigured;};
+const updateProviderStatus=()=>{
+ const p=q.snapshot.provider;
+ p.asrCredentialConfigured=q.accounts.has(providerScope('asr'));
+ p.rewriteCredentialConfigured=q.accounts.has(providerScope('rewrite'));
+ p.configured=p.credentialConfigured=p.asrCredentialConfigured&&p.rewriteCredentialConfigured;
+ p.status=p.configured?'configuredUnverified':'unconfigured';
+};
 updateProviderStatus();
 const devices=()=>q.noDevice?[]:[{id:'fixture-mic',name:'QA 虚拟麦克风',available:true,isDefault:true}];
 const save=()=>localStorage.setItem(key,JSON.stringify(q.snapshot));
 const emit=(kind='changed',payload=null)=>{q.snapshot.sequence++;save();q.channel?.onmessage({sequence:q.snapshot.sequence,kind,payload:copy(payload),sessionId:q.snapshot.session?.sessionId,generation:q.snapshot.session?.generation});};
 const session=patch=>{Object.assign(q.snapshot.session,patch);emit('session',q.snapshot.session);};
 const fail=message=>Promise.reject({message});
+q.pressShortcut=()=>{
+ const o=q.snapshot.onboarding;
+ if(!o.active||o.progress.step!=='shortcut')throw Error('请先进入快捷键测试');
+ o.shortcutPresses++;emit();
+};
+q.setNoDevice=absent=>{q.noDevice=absent;emit();};
+const samples={
+ chat:{modeId:'auto',source:'小林，明天下午三点，嗯，改成四点开会吧。方便的话，把会议链接发给我。',
+       output:'小林，明天下午四点开会吧。方便的话，请把会议链接发给我。'},
+ document:{modeId:'checklist',source:'先测一下登录，再检查支付。周五前把结果发给小林，测试没通过就先别上线。',
+           output:'1. 先测试登录，再检查支付。\n2. 周五前把结果发给小林。\n3. 测试未通过时，暂不上线。'},
+};
+const snapshotFor=lesson=>{
+ const {id,name,baseMode,rules,revision}=modes.find(mode=>mode.id===samples[lesson].modeId);
+ return {modeId:id,name,baseMode,rules,revision};
+};
+const schedule=(delay,action)=>{
+ const owner=q.snapshot.session;
+ setTimeout(()=>{if(q.snapshot.session===owner&&owner.state!=='cancelled')action();},delay);
+};
 const finish=()=>{
- const s=q.snapshot.session,id=s.sessionId,mode=modes.find(m=>m.id===s.onboardingLesson),modeSnapshot={modeId:mode.id,name:mode.name,baseMode:mode.baseMode,rules:'',revision:1};
- const text=s.onboardingLesson==='chat'?'这是夹具返回的真实接口形状：会议改到四点，请发链接。':'项目进展（验证夹具）\n\n登录页已完成。支付联调预计周五结束。\n\n回归通过以后再上线。';
- const source={id:'source-'+id,sessionId:id,asrAttemptId:'attempt-'+id,generation:s.generation,provider:'synthetic',model:'fixture',adapterVersion:'fixture',complete:true,items:[{id:'item-'+id,providerItemId:'item',captureOrder:0,text:'这是验证夹具的口述原文，呃，会议三点，不对，四点。',final:true,startMs:0,endMs:10000}],createdAt:'2026-10-18T14:00:00+08:00'};
- const output={id:'output-'+id,sessionId:id,parentRevisionId:null,baseRevisionId:null,sourceRevisionId:source.id,modeSnapshot,resolvedMode:'light',blocks:[{id:'block-'+id,text:q.fallback?source.items[0].text:text,sourceRefs:[source.items[0].id]}],kind:'initial',creationReason:'normalInitial',createdAt:'2026-10-18T14:00:00+08:00',...(q.fallback?{rewriteFallback:'timeout'}:{})};
+ const s=q.snapshot.session,id=s.sessionId,modeSnapshot=s.modeSnapshot;
+ const sample=samples[s.onboardingLesson];
+ const source={id:'source-'+id,sessionId:id,asrAttemptId:'attempt-'+id,generation:s.generation,provider:'synthetic',model:'fixture',adapterVersion:'fixture',complete:true,items:[{id:'item-'+id,providerItemId:'item',captureOrder:0,text:sample.source,final:true,startMs:0,endMs:10000}],createdAt:'2026-10-18T14:00:00+08:00'};
+ const output={id:'output-'+id,sessionId:id,parentRevisionId:null,baseRevisionId:null,sourceRevisionId:source.id,modeSnapshot,resolvedMode:s.onboardingLesson==='document'?'structure':'light',blocks:[{id:'block-'+id,text:q.fallback?source.items[0].text:sample.output,sourceRefs:[source.items[0].id]}],kind:'initial',creationReason:'normalInitial',createdAt:'2026-10-18T14:00:00+08:00',...(q.fallback?{rewriteFallback:'timeout'}:{})};
+ if(q.saveFailure){
+  q.saveFailure=false;
+  session({state:'failed',workerReleased:true,partial:sample.source,sourceRevisionId:source.id,
+   pendingCommitId:crypto.randomUUID(),commitStage:'ready',canRetrySave:true,retryKind:'save',
+   error:'这次练习的成稿未能保存，请重试保存。',level:0});
+  return;
+ }
  q.details[id]={session:{id,generation:s.generation,startedAt:'2026-10-18T14:00:00+08:00',endedAt:'2026-10-18T14:00:10+08:00',captureDurationMs:10000,endLocalDate:'2026-10-18',timeZone:'Asia/Shanghai',storagePolicy:'history',modeSnapshot,status:'ready',currentSourceId:source.id,currentOutputId:output.id,undoTargetId:null},source,output,canUndo:false};
- session({state:'ready',workerReleased:true,partial:source.items[0].text,sourceRevisionId:source.id,canRetryAsr:false,canRetryRewrite:false,error:null,level:0,rewriteFallback:output.rewriteFallback});q.fallback=false;
+ session({state:'ready',workerReleased:true,partial:source.items[0].text,sourceRevisionId:source.id,canRetryAsr:false,canRetryRewrite:false,pendingCommitId:null,canRetrySave:false,commitStage:null,retryKind:null,error:null,level:0,rewriteFallback:output.rewriteFallback});q.fallback=false;
 };
 let callback=0;globalThis.isTauri=true;
 window.__TAURI_INTERNALS__={transformCallback:()=>++callback,unregisterCallback:()=>{},invoke:async(cmd,args={})=>{
  if(cmd==='control_main_window')return {maximized:false,minimized:false};
  if(cmd==='subscribe_state'){q.channel=args.channel;return copy(q.snapshot);}
  if(cmd!=='app_command')throw Error('Unknown fixture command '+cmd);
- const {name,payload:p}=args.request;q.ledger.push({name,payload:{...copy(p),...(p.secret?{secret:'[REDACTED]'}:{})}});
+ const {name,payload:p}=args.request;
+ // Account scope and configuration version are enough to verify a key save.
+ // Never copy the submitted credential to diagnostics, state or browser storage.
+ const {secret,...publicPayload}=p;
+ q.ledger.push({name,payload:copy(publicPayload)});
  const o=q.snapshot.onboarding;
  if(name==='state.snapshot')return copy(q.snapshot);
  if(name==='audio.listDevices')return devices();
+ if(name==='personalization.get')return {version:1,enabled:false,activeProfileId:null,profiles:[],sceneOverrides:[],
+  preferences:{sentenceStyle:'default',tone:'natural',keepEnglishTerms:false,fewerCourtesies:false,paragraphs:false,lists:false}};
+ if(name==='dictionary.list')return copy(q.snapshot.dictionary);
  if(name==='history.list')return {items:[],total:0,nextCursor:null};
  if(name==='usage.activity')return {days:[]};
  if(name==='usage.today')return copy(q.snapshot.usage);
  if(name==='usage.total')return {count:0,sourceCharCount:0,captureDurationMs:0};
- if(name==='history.get'){if(!q.details[p.sessionId])throw Error('夹具记录不存在');return copy(q.details[p.sessionId]);}
+ if(name==='history.get'){
+  const s=q.snapshot.session;
+  if(s?.sessionId===p.sessionId&&s.canRetrySave){
+   return {session:{id:s.sessionId,generation:s.generation,status:'failed',modeSnapshot:s.modeSnapshot,storagePolicy:'history'},
+    source:{id:s.sourceRevisionId,complete:true,items:[{id:'item-'+s.sessionId,text:s.partial}]},output:null,canUndo:false};
+  }
+  if(!q.details[p.sessionId])throw Error('夹具记录不存在');return copy(q.details[p.sessionId]);}
  if(name==='onboarding.open'){if(new URLSearchParams(location.search).has('slowOpen'))await new Promise(resolve=>setTimeout(resolve,3000));o.active=true;o.shortcutPresses=0;if(o.progress.completedAt && o.progress.step==='ready')o.progress.step='welcome';emit();return copy(o);}
  if(name.startsWith('onboarding.')){
+  if(!o.active||q.snapshot.session?.workerReleased===false)throw Error('引导未打开或录音尚未结束');
   if(p.expectedVersion!==o.progress.version)throw Error('夹具进度冲突');
-  if(name==='onboarding.step')o.progress.step=p.step;
-  if(name==='onboarding.acceptLesson'){const out=q.details[p.sessionId]?.output;if(out?.rewriteFallback&&p.acceptedFallbackRevisionId!==out.id)throw Error('请确认当前原文');if(q.snapshot.session?.state!=='ready')throw Error('请先完成口述');if(!o.progress.completedLessons.includes(q.snapshot.session.onboardingLesson))o.progress.completedLessons.push(q.snapshot.session.onboardingLesson);}
-  if(name==='onboarding.dismiss'){o.active=false;o.progress.autoShow=false;}
-  if(name==='onboarding.finish'){if(o.progress.completedLessons.length!==2)throw Error('请先完成两次练习');o.active=false;o.progress.autoShow=false;o.progress.completedAt='2026-10-18T14:01:00+08:00';o.progress.step='ready';}
-  o.progress.version++;emit();return copy(o);
+  const next=copy(o.progress);
+  if(name==='onboarding.step'){
+   if(!['welcome','setup','shortcut','chat','document','ready'].includes(p.step))throw Error('无效引导步骤');
+   if(p.step==='ready'&&!next.completedLessons.includes('chat'))throw Error('请先完成一次口述');
+   if(next.step!==p.step&&p.step==='shortcut')o.shortcutPresses=0;
+   next.step=p.step;
+  }else if(name==='onboarding.acceptLesson'){
+   const s=q.snapshot.session,d=q.details[p.sessionId],out=d?.output;
+   if(!s||s.sessionId!==p.sessionId||s.generation!==p.expectedGeneration||s.onboardingLesson!==next.step||
+      s.state!=='ready'||!s.workerReleased||!d?.source.complete||!out)throw Error('请先完成本次练习');
+   if((out.rewriteFallback||out.rewriteRecovery||out.kind==='useSource')&&p.acceptedFallbackRevisionId!==out.id)
+    throw Error('请确认当前原文');
+   if(!next.completedLessons.includes(s.onboardingLesson))next.completedLessons.push(s.onboardingLesson);
+   // Older clients accept the lesson first, then send onboarding.step separately.
+   if(p.nextStep!==undefined){
+    if(p.nextStep!=='ready'&&!(next.step==='chat'&&p.nextStep==='document'))throw Error('无效练习目标');
+    if(!next.completedLessons.includes('chat'))throw Error('请先完成一次口述');
+    next.step=p.nextStep;
+   }
+  }else if(name==='onboarding.dismiss'){
+   o.active=false;next.autoShow=false;
+  }else if(name==='onboarding.finish'){
+   if(!next.completedLessons.includes('chat'))throw Error('请先完成一次口述');
+   o.active=false;next.autoShow=false;next.completedAt='2026-10-18T14:01:00+08:00';next.step='ready';
+  }else throw Error('未知引导命令 '+name);
+  next.version++;o.progress=next;emit();return copy(o);
  }
- if(name==='preferences.update'){Object.assign(q.snapshot.preferences,p.patch);q.snapshot.preferences.version++;emit();return copy(q.snapshot.preferences);}
+ if(name==='shortcut.capture.begin'){q.captureId=p.captureId;return null;}
+ if(name==='shortcut.capture.cancel'){if(p.captureId===q.captureId)q.captureId=null;return null;}
+ if(name==='preferences.update'){
+  if(p.patch.shortcut){
+   if(!p.captureId||q.captureId!==p.captureId)throw Error('快捷键更改已结束');
+   o.shortcutPresses=0;
+  }
+  Object.assign(q.snapshot.preferences,p.patch);q.snapshot.preferences.version++;emit();return copy(q.snapshot.preferences);
+ }
  if(name==='provider.configure'){if(p.expectedVersion!==q.snapshot.provider.config.version)throw Error('夹具配置冲突');q.snapshot.provider.config={...p.config,version:p.expectedVersion+1};updateProviderStatus();emit();return copy(q.snapshot.provider.config);}
- if(name==='credential.set'||name==='credential.delete'){const c=q.snapshot.provider.config;if(p.expectedProviderVersion!==c.version||!['asr','rewrite'].includes(p.stage)||p.providerAccountRef!==(p.stage==='asr'?c.provider:c.rewriteProvider))throw Error('夹具凭据范围冲突');if(name==='credential.set')q.accounts.add(providerScope(p.stage));else q.accounts.delete(providerScope(p.stage));updateProviderStatus();emit();return {configured:q.snapshot.provider.configured};}
+ if(name==='credential.set'||name==='credential.delete'){
+  const c=q.snapshot.provider.config;
+  if(p.expectedProviderVersion!==c.version||!['asr','rewrite'].includes(p.stage)||
+     p.providerAccountRef!==(p.stage==='asr'?c.provider:c.rewriteProvider))throw Error('夹具凭据范围冲突');
+  if(p.providerAccountRef==='aliyun'&&!['beijing','singapore'].includes(c.region))throw Error('请先选择地域');
+  const scope=providerScope(p.stage);
+  if(name==='credential.set'){
+   if(typeof secret!=='string'||!secret.trim())throw Error('缺少测试凭据');
+   q.accounts.add(scope);
+  }else q.accounts.delete(scope);
+  updateProviderStatus();emit();return {configured:q.snapshot.provider.configured};
+ }
  if(name==='session.start'){
   if(q.startFailure){q.startFailure=false;return fail('无法启动麦克风，请检查设备与系统权限。');}
+  if(q.noDevice)return fail('没有可用麦克风');
   if(!q.snapshot.provider.configured)return fail('请先配置云服务 Key。');
-  const lesson=o.progress.step;if(!['chat','document'].includes(lesson))throw Error('不在练习步骤');
-  const id=crypto.randomUUID();q.snapshot.session={sessionId:id,id,generation:1,onboardingLesson:lesson,state:'starting',workerReleased:false,partial:'',captureReady:false,providerReady:false,level:0,modeSnapshot:{modeId:lesson,name:lesson==='chat'?'聊天消息':'文档写作',baseMode:'auto',rules:'',revision:1},asrAttemptId:'attempt-'+id};emit('session',q.snapshot.session);
-  setTimeout(()=>session({state:'recording',captureReady:true,providerReady:true,level:.2,partial:'这是验证夹具返回的实时字幕…'}),250);return {sessionId:id,generation:1,state:'starting'};
+  const lesson=o.progress.step;if(!o.active||!['chat','document'].includes(lesson))throw Error('不在练习步骤');
+  const id=crypto.randomUUID();q.snapshot.session={sessionId:id,id,generation:1,onboardingLesson:lesson,state:'starting',workerReleased:false,partial:'',captureReady:false,providerReady:false,level:0,modeSnapshot:snapshotFor(lesson),asrAttemptId:'attempt-'+id};emit('session',q.snapshot.session);
+  schedule(150,()=>session({state:'recording',captureReady:true,providerReady:true,level:.2,partial:samples[lesson].source}));
+  return {sessionId:id,generation:1,state:'starting'};
  }
- if(name==='session.stop'){session({state:'finalizingAsr',level:0});setTimeout(()=>{if(q.asrFailure){q.asrFailure=false;session({state:'failed',workerReleased:true,error:'识别连接中断，音频暂留，可重试识别。',canRetryAsr:true});}else{session({state:'rewriting'});setTimeout(finish,250);}},200);return copy(q.snapshot.session);}
+ const s=q.snapshot.session;
+ if(['session.stop','session.cancel','asr.retry','result.retrySave'].includes(name)&&
+    (!s||p.sessionId!==s.sessionId||p.expectedGeneration!==s.generation))throw Error('录音身份已过期');
+ if(name==='session.stop'){
+  session({state:'finalizingAsr',level:0});
+  schedule(100,()=>{
+   if(q.asrFailure){q.asrFailure=false;session({state:'failed',workerReleased:true,error:'识别连接中断，音频暂留，可重试识别。',canRetryAsr:true});}
+   else{session({state:'rewriting'});schedule(125,finish);}
+  });
+  return copy(s);
+ }
  if(name==='session.cancel'){session({state:'cancelled',workerReleased:true,partial:'',level:0,sourceRevisionId:null,error:null});return null;}
- if(name==='asr.retry'){session({state:'finalizingAsr',workerReleased:false,generation:q.snapshot.session.generation+1,error:null});setTimeout(finish,350);return copy(q.snapshot.session);}
- if(['rewrite.retry','result.retrySave','result.useSource'].includes(name)){finish();return copy(q.snapshot.session);}
+ if(name==='asr.retry'){session({state:'finalizingAsr',workerReleased:false,generation:s.generation+1,error:null});schedule(200,finish);return copy(s);}
+ if(name==='result.retrySave'){
+  if(!s.canRetrySave||!s.pendingCommitId||p.pendingCommitId!==s.pendingCommitId)throw Error('保存身份已过期');
+  finish();return copy(s);
+ }
+ if(['rewrite.retry','result.useSource'].includes(name)){finish();return copy(s);}
  if(name==='history.rewrite'){
-  const d=q.details[p.sessionId];if(d.source.id!==p.sourceRevisionId||d.output.id!==p.baseRevisionId)throw Error('来源或版本已变化');
+  const d=q.details[p.sessionId];if(d.source.id!==p.sourceRevisionId||d.output.id!==p.baseRevisionId||d.output.modeSnapshot.modeId!==p.modeId)throw Error('来源或版本已变化');
   await new Promise(resolve=>setTimeout(resolve,500));
-  q.candidate={...copy(d.output),id:p.runId,baseRevisionId:p.baseRevisionId,rewriteFallback:null,kind:'adopt',creationReason:'history',reviewIssues:q.reviewFailure?['reviewRejected']:[],blocks:[{...d.output.blocks[0],text:'项目进展（重试夹具）\n\n登录页已完成。支付联调预计周五结束。\n\n回归测试通过后再上线。'}]};q.reviewFailure=false;return copy(q.candidate);
+  q.candidate={...copy(d.output),id:p.runId,baseRevisionId:p.baseRevisionId,rewriteFallback:null,kind:'adopt',creationReason:'history',reviewIssues:q.reviewFailure?['reviewRejected']:[],blocks:[{...d.output.blocks[0],text:samples[s.onboardingLesson].output}]};q.reviewFailure=false;return copy(q.candidate);
  }
  if(name==='revision.adopt'){
   const d=q.details[p.sessionId];if(d.output.id!==p.expectedCurrentRevisionId||q.candidate?.id!==p.candidateId)throw Error('候选版本已变化');
@@ -80,14 +195,16 @@ window.__TAURI_INTERNALS__={transformCallback:()=>++callback,unregisterCallback:
  if(name==='shortcut.capture.begin')return {captureId:p.captureId};
  if(name==='shortcut.capture.cancel')return null;
  if(name==='result.copy')return fail('夹具不接触系统剪贴板');
- throw Error('未实现的夹具命令 '+name);
+ q.unknown.push(name);throw Error('未实现的夹具命令 '+name);
 }};
-document.getElementById('qa-shortcut').onclick=()=>{q.snapshot.onboarding.shortcutPresses++;emit();};
+// END SYNTHETIC IPC
+document.getElementById('qa-shortcut').onclick=q.pressShortcut;
+document.getElementById('qa-save-failure').onclick=()=>q.saveFailure=true;
 document.getElementById('qa-start-failure').onclick=()=>q.startFailure=true;
 document.getElementById('qa-asr-failure').onclick=()=>q.asrFailure=true;
 document.getElementById('qa-fallback').onclick=()=>q.fallback=true;
 document.getElementById('qa-review-failure').onclick=()=>q.reviewFailure=true;
-document.getElementById('qa-no-device').onclick=()=>{q.noDevice=!q.noDevice;emit();};
+document.getElementById('qa-no-device').onclick=()=>q.setNoDevice(!q.noDevice);
 document.getElementById('qa-no-key').onclick=()=>{if(q.snapshot.provider.configured)q.accounts.clear();else{q.accounts.add(providerScope('asr'));q.accounts.add(providerScope('rewrite'));}updateProviderStatus();emit();};
 document.getElementById('qa-ledger').onclick=()=>{const d=q.details[q.snapshot.session?.sessionId];document.getElementById('qa-ledger-output').textContent=JSON.stringify({commands:q.ledger.map(({name,payload})=>({name,sessionId:payload.sessionId,sourceRevisionId:payload.sourceRevisionId,baseRevisionId:payload.baseRevisionId,candidateId:payload.candidateId,acceptedFallbackRevisionId:payload.acceptedFallbackRevisionId})),source:d?.source,output:d?.output},null,2);};
 document.getElementById('qa-reset').onclick=()=>{localStorage.removeItem(key);location.reload();};

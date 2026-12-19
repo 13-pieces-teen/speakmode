@@ -107,10 +107,11 @@ export interface ShortcutEditorProps {
   value: string;
   onChange: (value: string, captureId?: string) => Promise<void>;
   disabled?: boolean;
+  onCaptureChange?: (active: boolean) => void;
 }
 
 /** Captures a candidate while native recording toggles are suspended. */
-export function ShortcutEditor({ value, onChange, disabled = false }: ShortcutEditorProps) {
+export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = false }: ShortcutEditorProps) {
   const desktop = useDesktop();
   const command = desktop.command;
   const [pending, setPending] = useState(false);
@@ -126,6 +127,7 @@ export function ShortcutEditor({ value, onChange, disabled = false }: ShortcutEd
     };
   }, [command]);
   const [editing, setEditing] = useState(false);
+  useEffect(() => { onCaptureChange?.(editing || pending); }, [editing, pending, onCaptureChange]);
   const [captureReady, setCaptureReady] = useState(false);
   const [committed, setCommitted] = useState(false);
   const [candidate, setCandidate] = useState<string | null>(null);

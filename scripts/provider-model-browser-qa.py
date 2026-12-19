@@ -251,7 +251,12 @@ def main():
                     rewrite = page.get_by_role('combobox', name='整理模型', exact=True)
                     model_hint = page.locator('#provider-rewrite-model-id')
                     save = page.get_by_role('button', name='保存服务配置', exact=True)
-                    expect(save).to_be_disabled()
+                    if name == 'multi-onboarding-compact':
+                        # A saved account with missing credentials goes straight to key entry.
+                        expect(save).to_have_count(0)
+                        expect(page.locator('#provider-api-key')).to_be_enabled()
+                    else:
+                        expect(save).to_be_disabled()
                     expect(section.locator('form').first.get_by_role('combobox').first).to_have_attribute('aria-label', '语音识别供应商')
                     if name in ('missing-catalog', 'browser-preview'):
                         expect(asr).to_be_disabled()
@@ -435,8 +440,22 @@ def main():
                         choose_provider(page, 'rewrite', '自定义兼容服务')
                         expect(page.locator('#provider-rewrite-endpoint')).to_be_visible()
                         expect(page.locator('#provider-rewrite-model')).to_be_visible()
+                        expect(save).to_be_disabled()
+                        expect(page.locator('#provider-api-key')).to_have_count(0)
                         page.get_by_role('button', name='重新载入', exact=True).click()
                         expect(page.locator('#provider-rewrite-model')).to_have_count(0)
+                        expect(save).to_have_count(0)
+                        expect(page.locator('#provider-api-key')).to_be_enabled()
+                        assert not configure_calls(page)
+                        page.locator('#provider-region').click()
+                        page.get_by_role('option', name='国际（新加坡）', exact=True).click()
+                        expect(save).to_be_enabled()
+                        save.click()
+                        expect(save).to_have_count(0)
+                        expect(page.locator('#provider-api-key')).to_be_focused()
+                        calls = configure_calls(page)
+                        assert len(calls) == 1
+                        assert calls[0]['payload']['config'] == {**original, 'region': 'singapore'}
                     elif name in ('new-default-visible', 'existing-profile-retained'):
                         label = DEFAULT_LABEL if name == 'new-default-visible' else 'Qwen Flash'
                         expect(rewrite).to_have_text(label)

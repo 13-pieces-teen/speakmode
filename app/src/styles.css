@@ -165,24 +165,6 @@ html[data-surface=recorder] #root > .radix-themes[data-is-root-theme=true] {
 .record-text { font-size: 15px; color: #343538; line-height: 1.95; overflow-wrap: anywhere; }
 .record-text p { margin: 0 0 14px; white-space: pre-wrap; }
 .record-text p:last-child { margin-bottom: 0; }
-.mode-selector { width: 100%; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
-.mode-option.rt-RadioCardsItem { width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 11px; padding: 13px; min-height: 68px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 1px var(--sm-line); color: var(--sm-ink); transition: background 150ms ease, box-shadow 150ms ease; }
-.mode-option.rt-RadioCardsItem:hover { background: #f6f9fd; box-shadow: inset 0 0 0 1px #c9d8ec; }
-.mode-option.rt-RadioCardsItem[data-state=checked] { background: #f0f5fe; box-shadow: inset 0 0 0 1px #a3bdea, 0 2px 4px #245cf206; }
-.mode-option.rt-RadioCardsItem::after { box-shadow: none; outline: 0; }
-.mode-option.rt-RadioCardsItem:focus-visible { outline: 3px solid #85aff5; outline-offset: 3px; }
-.mode-option.rt-RadioCardsItem::before { background: transparent; }
-.mode-option-icon { display: grid; place-items: center; width: 26px; height: 30px; color: #8195ae; flex-shrink: 0; }
-.mode-option-icon svg { width: 20px; height: 20px; }
-.mode-option[data-state=checked] .mode-option-icon { color: #4479cb; }
-.mode-option-copy { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; text-align: left; }
-.mode-option-copy strong { font-size: 14px; line-height: 22px; font-weight: var(--sm-font-title-weight); overflow-wrap: anywhere; }
-.mode-option-copy>span { font-size: 12px; line-height: 18px; color: var(--sm-muted); }
-.mode-option-check { width: 15px; height: 15px; color: #477bcd; flex-shrink: 0; }
-.mode-option-check svg { width: 15px; height: 15px; }
-.mode-selector--compact .mode-option.rt-RadioCardsItem { gap: 10px; padding: 12px 11px; min-height: 69px; }
-.mode-selector--compact .mode-option-copy>span { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
-.mode-selector--compact .mode-option-icon { width: 22px; }
 .mode-footnote { font-size: 12px; line-height: 20px; color: var(--sm-muted); margin: 15px 0 0; }
 .copy-action { width: 100%; min-width: 0; }
 .copy-actions-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -193,8 +175,6 @@ html[data-surface=recorder] #root > .radix-themes[data-is-root-theme=true] {
 .copy-recovery-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .section-heading { flex-wrap: wrap; }
-.mode-option.rt-RadioCardsItem { height: auto; white-space: normal; }
-.mode-option-copy > span { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1120px) {
   .window-brand { padding-inline: 16px; }
   .surface { padding: 20px; }

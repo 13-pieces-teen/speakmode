@@ -44,25 +44,24 @@
 .home-rail { grid-area: 2 / 2; display: grid; grid-template-columns: minmax(0,1fr); gap: clamp(16px,1.65vw,26px); min-width: 0; }
 .home-rail > :not(.home-version) { background: #f8f8f8; border: 0; border-radius: var(--insight-radius); color: #171719; }
 .home-preferences { display: grid; grid-template-columns: minmax(0,1fr); gap: 1px; padding: 9px; }
-.home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences) {
+.home-rail :is(.home-shortcut, .home-delivery, .input-preferences) {
   display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px; align-items: center;
   background: none; border: 0; border-radius: 12px;
   width: 100%; min-width: 0; padding: 7px 10px;
   color: var(--sm-ink); text-align: left; line-height: 1.45;
   font-size: 14px; font-weight: 550;
 }
-.home-rail .home-mode-trigger > svg:first-child { display: none; }
-.home-rail :is(.preference-label,.home-mode-trigger-label) {
+.home-rail .preference-label {
   grid-column: 1 / -1; color: #4c4d50; font-size: 12px; font-weight: 400;
 }
-.home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences) > svg:last-child {
+.home-rail :is(.home-shortcut, .home-delivery, .input-preferences) > svg:last-child {
   width: 14px; height: 14px; color: #797a7d;
 }
-.home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences):is(:hover,[data-state=open]) {
+.home-rail :is(.home-shortcut, .home-delivery, .input-preferences):is(:hover,[data-state=open]) {
   background: #ededee; color: #08080a;
 }
 .home-shortcut-keys, .home-shortcut-key-part { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.home-rail .home-mode-trigger-value, .home-delivery-value, .home-shortcut .rt-Kbd {
+.home-delivery-value, .home-shortcut .rt-Kbd {
   width: fit-content; max-width: 100%; margin: 0; min-height: 25px;
   padding: 1px 7px; background: white; color: #0c0c0e; border: 1px solid #e9e9ea;
   line-height: 1.5; border-radius: 7px; box-shadow: none; font-weight: 570; font-size: 14px;
@@ -122,6 +121,13 @@
 .latest-preview-viewport { --latest-preview-height: 144px; }
 .latest-preview-viewport[data-expanded=false][data-overflowing=true] { mask-image: linear-gradient(#000 calc(100% - 22px), transparent); }
 .latest-preview-footer { margin-top: 6px; }
+.latest-commands { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 15px; }
+.latest-commands .rt-Button { font-size: 13px; border-radius: 9px; }
+.latest-commands .rt-Button.rt-variant-surface { color: var(--sm-ink); background: #fff; box-shadow: inset 0 0 0 1px var(--sm-line); }
+.latest-commands .rt-Button.rt-variant-surface:hover { color: var(--accent-11); background: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-7); }
+.latest-commands .rt-Button > svg { color: var(--accent-10); }
+.latest-custom-menu { max-width: min(330px,85vw); }
+.latest-custom-menu .rt-DropdownMenuItem { height: auto; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
 .latest-preview .u288-mr {
   width: fit-content; height: 32px; margin: 0; padding: 0 5px; box-shadow: none; background: transparent;
   color: var(--accent-11); font-size: 13px; font-weight: 500; border-radius: 6px;
@@ -160,16 +166,17 @@
   .latest-actions .rt-Button.rt-r-size-2 { padding-inline: 10px; }
 }
 @media (max-width: 980px) {
-  .home-page { grid-template-columns: repeat(4,minmax(0,1fr)); grid-template-rows: auto; gap: 14px 8px; }
+  .home-page { grid-template-columns: repeat(6,minmax(0,1fr)); grid-template-rows: auto; gap: 14px 8px; }
   .home-rail,.home-rail .home-preferences { display: contents; }
   .home-insights { grid-area: auto / 1 / auto / -1; order: 1; }
   .home-insights::before { inset: -56px -8px 0; }
-  .home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences) {
-    height: 100%; padding: 8px 12px; background: #f8f8f8; border-radius: 13px;
+  .home-rail :is(.home-shortcut, .home-delivery, .input-preferences) {
+    grid-column: span 2; height: 100%; padding: 8px 12px; background: #f8f8f8; border-radius: 13px;
   }
+  .home-rail .home-device { grid-column: span 2; }
   .home-rail .input-summary { gap: 6px; }
   .home-rail .input-summary > span:last-child { font-size: 12px; }
-  .home-rail .home-writing,.home-rail .home-lexicon { grid-column: span 2; order: 2; justify-content: center; padding: 14px 16px; }
+  .home-rail .home-writing,.home-rail .home-lexicon { grid-column: span 3; order: 2; justify-content: center; padding: 14px 16px; }
   .home-rail .home-writing { display: grid; grid-template-columns: 1fr auto; align-items: center; }
   .home-writing-action { grid-area: 1 / 2 / 3; margin: 0; }
   .home-pen { display: none; }
@@ -183,22 +190,24 @@
 @media (max-height: 660px) {
   .home-page { --insight-gap: 10px; row-gap: 10px; }
   .home-rail { gap: 12px; }
-  .home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences) { padding-block: 5px; }
+  .home-rail :is(.home-shortcut, .home-delivery, .input-preferences) { padding-block: 5px; }
   .home-rail .home-writing { padding: 12px; }
   .home-pen { display: none; }
 }
 @media (max-width: 665px) {
   .home-page { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; --insight-gap: 10px; --home-inset: 14px; }
   .home-hero h1 { margin-bottom: 5px; }
+  .home-rail :is(.home-shortcut, .home-delivery, .home-writing, .home-lexicon) { grid-column: auto; }
+  .home-rail .home-device { grid-column: 1 / -1; }
   .home-insights { margin-top: 8px; }
   .home-page .latest-card { grid-template-columns: minmax(0,1fr); }
   .latest-actions { grid-area: auto; margin-top: 12px; }
-  .home-rail :is(.home-shortcut, .home-mode-trigger, .home-delivery, .input-preferences) { padding-block: 6px; gap: 3px; }
+  .home-rail :is(.home-shortcut, .home-delivery, .input-preferences) { padding-block: 6px; gap: 3px; }
   .home-empty { gap: 12px; }
   .home-insights::after { right: -8px; }
 }
 @media (max-width: 520px) {
-  .home-rail .home-mode-trigger-value, .home-delivery-value, .home-shortcut .rt-Kbd { font-size: 13px; }
+  .home-delivery-value, .home-shortcut .rt-Kbd { font-size: 13px; }
   .home-empty { flex-direction: column; text-align: center; padding-block: 14px; }
   .home-empty .empty-state-note { width: 115px; height: 96px; }
   .latest-actions .copy-actions-row { gap: 12px; }

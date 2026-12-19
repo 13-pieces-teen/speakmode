@@ -173,7 +173,7 @@ def main():
                     if name == 'fourth-cached-reference-after-delete':
                         fourth(page).click()
                         expect(page.locator('.history-current')).to_contain_text(FOURTH_BODY)
-                        page.get_by_text(re.compile('查看本次参考信息')).click()
+                        page.get_by_role('button',name='个性化参考',exact=True).click()
                         expect(page.locator('.personalization-background')).to_contain_text(REFERENCE_SENTINEL)
                         row['beforeRevisionProbe'] = copy_probe(page)
                         page.screenshot(path=str(args.out / (name + '-before.png')), full_page=True)

@@ -17,6 +17,7 @@ import {
   type PersonalizationVerdict,
 } from '../services/personalization';
 import { clearDeletedPersonalizationReferences } from '../services/personalizationReferences';
+import { commandName, fromModeId } from '../model';
 import type { AppWritingScene } from '../appWriting';
 
 type Props = {
@@ -141,7 +142,7 @@ export function PersonalizationTrial({
       : !config.enabled
         ? '个性化已关闭。'
         : !mode
-          ? '请选择一个可用场合。'
+          ? '请选择一条可用的指令。'
           : !available
             ? sceneNames[trialScene] + '场合还没有可参考的背景或习惯。'
             : !canSave
@@ -281,11 +282,11 @@ export function PersonalizationTrial({
                 reset();
               }}
             >
-              <Select.Trigger aria-label="试写场合" placeholder="选择场合" variant="ghost" />
+              <Select.Trigger aria-label="试写指令" placeholder="选择指令" variant="ghost" />
               <Select.Content>
                 {desktop.modes.map((item) => (
                   <Select.Item key={item.id} value={item.id}>
-                    {item.name}
+                    {commandName(fromModeId(item.id),item.name)}
                   </Select.Item>
                 ))}
               </Select.Content>
@@ -378,7 +379,7 @@ export function PersonalizationTrial({
                   reset();
                 }}
               >
-                切换到{alternative.name}
+                切换到{commandName(fromModeId(alternative.id),alternative.name)}
               </button>
             ) : !available ? (
               <button type="button" onClick={onStyle}>

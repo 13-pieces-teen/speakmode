@@ -408,7 +408,7 @@ fn cancelled_dictionary_transaction_rolls_back_version_and_entire_batch() {
 #[test]
 fn migrations_and_preferences_survive_reopen_without_mode_or_key_fields() {
     let path=path();
-    {let mut store=Store::open(&path).unwrap();let mut prefs=store.preferences().unwrap();prefs.keep_history=false;prefs.language="zh".into();let saved=store.save_preferences(prefs,1).unwrap();assert_eq!(saved.version,2);assert_eq!(store.list_modes().unwrap().len(),7);}
+    {let mut store=Store::open(&path).unwrap();let mut prefs=store.preferences().unwrap();prefs.keep_history=false;prefs.language="zh".into();let saved=store.save_preferences(prefs,1).unwrap();assert_eq!(saved.version,2);assert_eq!(store.list_modes().unwrap().len(),9);}
     let store=Store::open(&path).unwrap();assert_eq!(store.preferences().unwrap().version,2);assert!(!store.preferences().unwrap().keep_history);assert_eq!(store.test_connection().pragma_query_value(None,"user_version",|r|r.get::<_,u32>(0)).unwrap(),6);
     drop(store);fs::remove_file(path).unwrap();
 }
@@ -480,6 +480,58 @@ fn legacy_provider_config_keeps_aliyun_scope_and_new_stage_settings_survive_reop
     assert_eq!(store.provider_config().unwrap(),saved);
 }
 #[test]
+fn command_shortcuts_validate_the_chord_mode_and_primary_shortcut_before_saving() {
+    let mut store = Store::in_memory().unwrap();
+    let legacy = serde_json::to_value(Preferences::default()).unwrap();
+    assert!(legacy.get("commandShortcuts").is_none(), "unbound settings stay readable by older versions");
+    let initial: Preferences = serde_json::from_value(legacy).unwrap();
+    assert!(initial.command_shortcuts.is_empty());
+    for (key, id) in [("F0","auto"), ("F9","auto"), ("f1","email"), ("F01","email"),
+                      ("Ctrl+Shift+F1","auto"), ("F1","unknown"), ("F1","")] {
+        let mut invalid = initial.clone();
+        invalid.command_shortcuts.insert(key.into(), id.into());
+        assert!(store.save_preferences(invalid, 1).is_err());
+    }
+    let mut valid = initial.clone();
+    valid.command_shortcuts.insert("F1".into(), "ai_task".into());
+    valid.command_shortcuts.insert("F8".into(), "checklist".into());
+    let mut duplicate = valid.clone();
+    duplicate.command_shortcuts.insert("F2".into(), "ai_task".into());
+    assert!(store.save_preferences(duplicate, 1).is_err());
+    for chord in ["ctrl+shift+f1", "shift_left+ctrl_right+f8", "Ctrl+Shift+F8"] {
+        let mut conflict = valid.clone();
+        conflict.shortcut = chord.into();
+        assert!(store.save_preferences(conflict, 1).is_err());
+    }
+    assert_eq!(store.preferences().unwrap(), initial);
+    valid.shortcut = "f8".into();
+    let saved = store.save_preferences(valid, 1).unwrap();
+    assert_eq!(store.preferences().unwrap(), saved);
+    assert_eq!(serde_json::to_value(&saved).unwrap()["commandShortcuts"]["F1"], "ai_task");
+    assert!(store.reset_preferences(saved.version).unwrap().command_shortcuts.is_empty());
+}
+
+#[test]
+fn deleting_a_bound_custom_command_unbinds_it_and_increments_preferences_once() {
+    for is_default in [false, true] {
+        let mut store = Store::in_memory().unwrap();
+        let mode = store.save_mode(draft("项目安排")).unwrap();
+        let mut prefs = store.preferences().unwrap();
+        prefs.command_shortcuts.insert("F3".into(), mode.id.clone());
+        prefs.command_shortcuts.insert("F4".into(), "email".into());
+        prefs.default_mode_id = if is_default { mode.id.clone() } else { "checklist".into() };
+        let saved = store.save_preferences(prefs, 1).unwrap();
+        store.delete_mode(&mode.id, mode.revision).unwrap();
+        let updated = store.preferences().unwrap();
+        assert_eq!(updated.version, saved.version + 1);
+        assert_eq!(updated.default_mode_id, if is_default { "auto" } else { "checklist" });
+        assert_eq!(updated.command_shortcuts.len(), 1);
+        assert_eq!(updated.command_shortcuts["F4"], "email");
+        assert!(store.save_preferences(saved, updated.version).is_err());
+    }
+}
+
+#[test]
 fn unicode_casefold_and_compatibility_normalization_reject_duplicate_mode_names() {
     let mut store=Store::in_memory().unwrap();store.save_mode(draft("Straße")).unwrap();assert!(store.save_mode(draft("STRASSE")).is_err());
     store.save_mode(draft("ＡＢＣ")).unwrap();assert!(store.save_mode(draft("abc")).is_err());assert!(store.save_mode(draft("自动")).is_err());
@@ -499,7 +551,7 @@ fn mode_edit_requires_the_current_revision_and_builtin_modes_are_protected() {
 
 #[test]
 fn prior_personal_scene_names_remain_editable_without_changing_identity(){
-    for name in ["邮件沟通","document"] {
+    for name in ["邮件沟通","document","智能整理","写成邮件","列成清单","给 AI 的任务","checklist","ai_task"] {
         let mut store=Store::in_memory().unwrap();let mut old=store.save_mode(draft("旧个人场合")).unwrap();
         // Seed a legacy record without bypassing the immutable-revision trigger.
         old.id="legacy-scene".into();old.name=name.into();let data=serde_json::to_string(&old).unwrap();
@@ -738,6 +790,33 @@ fn first_history_candidate(store:&Store,session:&str) -> OutputRevision {
     candidate.mode_snapshot=store.mode_snapshot("structure",Some(1)).unwrap();
     candidate.resolved_mode=BaseMode::Structure;
     candidate
+}
+
+#[test]
+fn output_instructions_are_protected_defaults_and_filterable_history_candidates() {
+    let mut store = Store::in_memory().unwrap();
+    for (id, name) in [("checklist", "列成清单"), ("ai_task", "给 AI 的任务")] {
+        let mode = store.mode_snapshot(id, Some(1)).unwrap();
+        assert_eq!(mode.name, name);
+        assert_eq!(mode.base_mode, BaseMode::Structure);
+        assert!(!mode.rules.is_empty());
+        assert!(store.delete_mode(id, 1).is_err());
+        assert!(store.mode_snapshot(id, Some(2)).is_err());
+        let version = store.preferences().unwrap().version;
+        assert_eq!(store.set_default_mode(id, version).unwrap().default_mode_id, id);
+
+        store.checkpoint_source(seed(id, StoragePolicy::History), source(id)).unwrap();
+        let mut candidate = first_history_candidate(&store, id);
+        candidate.mode_snapshot = mode.clone();
+        let adopted = store.adopt_candidate(id, "", candidate).unwrap();
+        assert_eq!(adopted.output.unwrap().mode_snapshot, mode);
+    }
+    for id in ["checklist", "ai_task"] {
+        let filter = HistoryFilter { mode_id: Some(id.into()), ..Default::default() };
+        let page = store.filtered_history("", 0, 20, &filter).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].session_id, id);
+    }
 }
 
 #[test]

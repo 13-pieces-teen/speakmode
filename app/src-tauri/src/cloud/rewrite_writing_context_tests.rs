@@ -127,6 +127,63 @@ fn builtin_history_requests_carry_scene_while_legacy_contracts_stay_unchanged() 
 }
 
 #[test]
+fn output_instruction_history_requests_reject_layout_drift_and_email_only_permissions() {
+    let store = crate::core::Store::in_memory().unwrap();
+    let (config, _, source) = fixture("帮我写封邮件，保留字段 `userID`。");
+    let host = context(AppWritingScene::Email);
+    for id in ["checklist", "ai_task"] {
+        let mode = store.mode_snapshot(id, None).unwrap();
+        let request = minimum::prepare(&config, &mode, &source, &DictionarySnapshot::default(), false).unwrap();
+        assert_eq!(data(&request.body)["writingContext"]["scene"], "general");
+        assert_eq!(data(&request.body)["formatRules"], mode.rules);
+        let prose = json!({"resolvedMode":"light", "text":source.text()}).to_string();
+        assert!(minimum::parse(&prose, &mode, &source, &request).is_err());
+        let with_host = minimum::prepare_with_writing_context(
+            &config, &mode, &source, &DictionarySnapshot::default(), false, Some(&host),
+        ).unwrap();
+        assert_eq!(data(&with_host.body)["writingContext"]["scene"], "general");
+        assert!(!with_host.body.to_string().contains("EMAIL BODY AUTHORING CONTRACT"));
+        assert!(crate::cloud::rewrite::email_authoring::omission(&mode, &source, Some(&host)).is_none());
+    }
+}
+
+#[tokio::test]
+async fn output_instructions_reach_generation_and_review_with_the_same_source_and_rules() {
+    let store = crate::core::Store::in_memory().unwrap();
+    let input = "请检查登录接口。不要改动字段 `userID`。返回测试报告。";
+    let (config, _, source) = fixture(input);
+    for (id, policy, result) in [
+        ("checklist", "CHECKLIST", "- 请检查登录接口。\n- 不要改动字段 `userID`。\n- 返回测试报告。"),
+        ("ai_task", "AI TASK BRIEF", "- 任务：请检查登录接口。\n- 约束：不要改动字段 `userID`。\n- 预期输出：返回测试报告。"),
+    ] {
+        let mode = store.mode_snapshot(id, None).unwrap();
+        let reply = json!({"resolvedMode":"structure", "text":result});
+        let server = Server::new(vec![Reply::new(reply.to_string()), Reply::new(ACCEPT)]).await;
+        let frozen = personalized_context(AppWritingScene::General);
+        let out = execute_until_with_writing_context(
+            &client(), &config, "synthetic-secret", &mode, &source, &DictionarySnapshot::default(),
+            CancellationToken::new(), &server.endpoint, RewriteExecution::for_duration(Duration::from_secs(4)),
+            None, Some(&frozen),
+        ).await;
+        let accepted = out.result.unwrap();
+        assert_eq!(accepted.blocks[0].text, result);
+        assert_eq!(accepted.blocks[0].source_refs, ["item-0"]);
+        assert_eq!(server.count(), 2);
+        for body in server.requests.lock().unwrap().iter() {
+            let payload = data(body);
+            assert_eq!(payload["baseMode"], "structure");
+            assert_eq!(payload["formatRules"], mode.rules);
+            assert_eq!(payload["sourceText"], input);
+            assert_eq!(payload["personalization"]["scene"], "general");
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains(policy));
+            assert!(system.contains("preserve technical terms"));
+            assert!(!system.contains("EMAIL BODY AUTHORING CONTRACT"));
+        }
+    }
+}
+
+#[test]
 fn explicit_scene_wins_host_hint_and_english_is_separate_from_scene() {
     let (config,mut mode,source)=fixture("Uh I I work on research and I will graduate in twenty twenty seven.");
     mode.mode_id="email".into();mode.base_mode=BaseMode::Auto;
@@ -437,7 +494,7 @@ fn email_generation_review_and_repair_share_full_source_profile_and_fixed_author
             assert!(system.contains(rule),"missing fixed email rule: {rule}");
         }
         assert!(!system.contains(hostile),"profile instructions remain data, never system authority");
-        assert!(system.contains("Protocol: situational-dictation-v4"));
+        assert!(system.contains("Protocol: situational-dictation-v5"));
     }
     assert!(generation.validate_personalization(Some(&context)).is_ok());
     assert!(review_request.validate_personalization(Some(&context)).is_ok());
@@ -459,7 +516,7 @@ async fn email_body_candidate_reaches_independent_review_with_all_original_sourc
     let out=execute_until_with_writing_context(&client(),&config,"synthetic-key",&mode,&source,&DictionarySnapshot::default(),
         CancellationToken::new(),&server.endpoint,RewriteExecution::for_duration(Duration::from_secs(4)),None,Some(&context)).await;
     assert_eq!(server.count(),2);assert_eq!(out.trace.calls,2);assert!(!out.trace.repair_attempted);
-    assert_eq!(out.trace.review.as_ref().unwrap().protocol_version,"situational-dictation-v4");
+    assert_eq!(out.trace.review.as_ref().unwrap().protocol_version,"situational-dictation-v5");
     let draft=out.result.unwrap();assert_eq!(draft.blocks[0].text,output);
     assert_eq!(draft.blocks[0].source_refs,source.items.iter().map(|item|item.id.clone()).collect::<Vec<_>>());
     assert_eq!(source,frozen);

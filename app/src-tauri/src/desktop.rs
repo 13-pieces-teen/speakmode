@@ -3,7 +3,7 @@
 //! Native audio, focus and keyboard QA must be run on Windows; geometry tests do
 //! not stand in for WebView2, accessibility, delivery or microphone acceptance.
 use crate::engine::{ApiError, AppEvent, AppHub, CommandRequest, Result};
-use crate::platform::hotkeys::{HotkeyEvent, HotkeyIntent, HotkeyService, process_hotkey_queue};
+use crate::platform::hotkeys::{CommandBinding, HotkeyEvent, HotkeyIntent, HotkeyService, process_hotkey_queue};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::{Arc, Mutex, Weak, atomic::{AtomicBool, AtomicU8, Ordering}}, time::Duration};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent, RunEvent,
@@ -55,10 +55,10 @@ fn mode_selectable(session: &Value) -> bool {
 }
 
 fn mode_menu_request(snapshot: &Value, exit: u8) -> Result<RecorderModeRequest> {
-    if exit != 0 { return Err(native_error("app_exiting", "正在退出，无法调整本次 Mode")); }
+    if exit != 0 { return Err(native_error("app_exiting", "正在退出，无法调整本次指令")); }
     let session = &snapshot["session"];
     if !mode_selectable(session) {
-        return Err(native_error("mode_frozen", "仅在录音期间调整本次 Mode"));
+        return Err(native_error("mode_frozen", "仅在录音期间可调整本次指令"));
     }
     let id = session["sessionId"].as_str().or(session["id"].as_str())
         .filter(|id| !id.is_empty()).ok_or_else(|| native_error("no_session", "没有正在进行的口述"))?;
@@ -547,13 +547,13 @@ mod win {
         // Clear any older menu receipt too; never substitute the initial host.
         recorder.return_focus = mode_return_focus(ModeEntry::Tray, None, handle.0 as usize);
         if !recorder.visible {
-            return Err(native_error("mode_not_ready", "录音浮层尚未就绪，请稍候再进入本次 Mode"));
+            return Err(native_error("mode_not_ready", "录音浮层尚未就绪，请稍后再选择本次指令"));
         }
         no_activate(handle, false)?;
         let _ = unsafe { SetForegroundWindow(handle) };
         if unsafe { GetForegroundWindow() } != handle {
             close_menu(handle, &mut recorder, false)?;
-            return Err(native_error("mode_focus_unavailable", "未能进入本次 Mode 菜单，请在录音浮层点击 Mode"));
+            return Err(native_error("mode_focus_unavailable", "未能打开指令菜单，请在录音浮层选择本次指令"));
         }
         recorder.menu_open = true;
         recorder.tray_request = Some(request);
@@ -774,8 +774,13 @@ fn start_hotkeys(app: AppHandle, state: Arc<DesktopState>, shortcut: String) {
         let started = HotkeyService::start(&shortcut, Duration::from_secs(1), move |event| {
             let Some(state) = weak.upgrade() else { return; };
             if state.exit.load(Ordering::Acquire) != 0 { return; }
-            if let HotkeyEvent::Toggle(at)=&event {
-                let intent=HotkeyIntent{at:*at,lifecycle_epoch:state.hub.lifecycle_epoch.load(Ordering::SeqCst)};
+            if let HotkeyEvent::Toggle(at) | HotkeyEvent::Command(at, _) = &event {
+                let command = if let HotkeyEvent::Command(_, slot) = &event {
+                    let cache = state.hub.db.shared_snapshot();
+                    if !cache.preferences.command_shortcuts.contains_key(*slot) { return; }
+                    Some(CommandBinding {slot: *slot, version: cache.preferences.version})
+                } else { None };
+                let intent=HotkeyIntent{at:*at,lifecycle_epoch:state.hub.lifecycle_epoch.load(Ordering::SeqCst),command};
                 if let Err(error)=toggle_tx.try_send(intent) {
                     let error=match error {
                         tokio::sync::mpsc::error::TrySendError::Full(_)=>native_error("requests_busy","快捷键操作过于频繁，请稍候再试"),
@@ -794,7 +799,7 @@ fn start_hotkeys(app: AppHandle, state: Arc<DesktopState>, shortcut: String) {
             let handle = callback_app.clone();
             tauri::async_runtime::spawn(async move {
                 let outcome = match event {
-                    HotkeyEvent::Toggle(_) => Ok(()), // Sent through the ordered queue above.
+                    HotkeyEvent::Toggle(_) | HotkeyEvent::Command(..) => Ok(()), // Sent through the ordered queue above.
                     HotkeyEvent::LifecycleReset(reason) => state.hub.interrupt_session_at_epoch(&reason, lifecycle_epoch.unwrap()).await,
                     HotkeyEvent::Unavailable(_) => {
                         let result = state.hub.interrupt_session_at_epoch("HooksUnavailable", lifecycle_epoch.unwrap()).await;
@@ -1033,7 +1038,7 @@ pub fn run() {
             }
             install_native_actions(app.handle(), &state);
             let open = MenuItem::with_id(app, "show-main", "打开 SpeakMode", true, None::<&str>)?;
-            let mode = MenuItem::with_id(app, "recording-mode", "本次 Mode…", false, None::<&str>)?;
+            let mode = MenuItem::with_id(app, "recording-mode", "本次指令…", false, None::<&str>)?;
             *state.mode_item.lock().unwrap() = Some(mode.clone());
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &mode, &quit])?;

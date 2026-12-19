@@ -40,7 +40,7 @@ EXTRA = r"""
 
 def open_editor(page):
     page.get_by_role('button',name='查看与调整',exact=True).click()
-    page.get_by_role('button',name='换种整理',exact=True).click()
+    page.get_by_role('button',name='快捷改写',exact=True).click()
     page.get_by_role('combobox',name='本条成稿语言',exact=True).click()
     page.get_by_role('option',name='英文成稿',exact=True).click()
     page.locator('.confirmed-context-editor summary').click()
@@ -89,10 +89,11 @@ def run(browser,args,rows,errors,external):
         expect(page.get_by_role('heading',name='新候选',exact=True)).to_have_count(0)
         saved=page.evaluate('window.__speakmodeQA.fixture.details[0]')
         assert saved['source']['items'][0]['text']==BEFORE and saved['output']['confirmedContext']==c
-        page.get_by_role('button',name='换种整理',exact=True).click()
+        page.get_by_role('button',name='快捷改写',exact=True).click()
         expect(page.get_by_role('combobox',name='本条成稿语言',exact=True)).to_contain_text('英文成稿')
         expect(page.locator('.confirmed-context-editor summary')).to_contain_text('2 处')
         page.locator('.history-mode-panel').get_by_role('button',name='取消',exact=True).click()
+        page.get_by_role('button',name='版本与操作',exact=True).click()
         page.get_by_role('button',name='撤销上次修改',exact=True).click()
         expect(page.locator('.history-current')).to_contain_text('graph rock')
         assert page.evaluate('window.__speakmodeQA.fixture.details[0].output.confirmedContext') is None

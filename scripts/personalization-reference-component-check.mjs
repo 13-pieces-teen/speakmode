@@ -32,7 +32,7 @@ export const initialPreferences={version:1,defaultModeId:'technical',appWriting:
 export const fromDetail=(detail,temporary=false)=>({id:detail.session.id,title:detail.output.blocks[0].text,source:detail.source.items.map(item=>item.text),current:detail.output.blocks.map(block=>block.text),revision:detail.output.id,sourceRevisionId:detail.source.id,status:detail.session.status,group:'今天',mode:'技术沟通',detail,temporary});
 export const fromSummary=item=>({id:item.sessionId,title:item.title,revision:item.currentRevisionId,sourceRevisionId:item.sourceRevisionId,group:'今天',current:[item.preview],source:[],previewOnly:true});
 export const useDesktop=()=>desktop,useNavigationGuard=()=>({request:run=>run()});
-export const fromModeId=id=>id,toModeId=id=>id,isPersonalMode=id=>id.startsWith('custom:');
+export const commandName=id=>id,fromModeId=id=>id,toModeId=id=>id,isPersonalMode=id=>id.startsWith('custom:');
 export const Button='button',IconButton='button',Spinner='spinner',TextField={Root:'input',Slot:'slot'},ClockIcon='svg',ChevronRightIcon='svg',HistoryFilters='filters',HistoryPaper='paper',HistoryPreview='preview',Cross2Icon='svg',MagnifyingGlassIcon='svg',ReaderIcon='svg',ModeIcon='svg',PageHeading='page-heading',HistoryListItem='history-item',HistoryDetail='history-detail';
 export const modeLabel=record=>record.modeName??record.mode;
 export const element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});

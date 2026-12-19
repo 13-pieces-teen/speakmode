@@ -121,19 +121,19 @@ def capture(page, out, tag):
 
 
 def open_editor(page):
-    page.get_by_role("button", name="管理 Mode", exact=True).click()
-    page.get_by_role("button", name="新建 Mode", exact=True).click()
-    expect(page.get_by_role("heading", name="新建 Mode", exact=True)).to_be_visible()
+    page.get_by_role("navigation", name="主导航").get_by_role("button", name="快捷指令", exact=True).click()
+    page.get_by_role("button", name="新建自定义指令", exact=True).click()
+    expect(page.get_by_role("heading", name="新建自定义指令", exact=True)).to_be_visible()
 
 
 def compare(page):
-    page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
-    expect(page.get_by_role("group", name="同一输入的内置模式对比", exact=True)).to_be_visible()
+    page.get_by_role("button", name="对比两种组织方式", exact=True).click()
+    expect(page.get_by_role("group", name="同一输入的组织方式对比", exact=True)).to_be_visible()
 
 
 def generate_candidate(page):
     page.get_by_role("button", name="查看与调整", exact=True).click()
-    page.get_by_role("button", name="换种整理", exact=True).click()
+    page.get_by_role("button", name="快捷改写", exact=True).click()
     page.get_by_role("button", name="生成候选", exact=True).click()
     expect(page.get_by_role("heading", name="新候选", exact=True)).to_be_visible()
     region = page.get_by_role("region", name="候选改动对照", exact=True)
@@ -159,6 +159,7 @@ def acceptance(browser, args, rows, errors, external):
 
         context.route("**/*", route)
         page = context.new_page()
+        page.set_default_timeout(6000)
         page.on("pageerror", lambda error: errors.append({"case": name, "error": str(error)}))
         try:
             page.goto(args.url, wait_until="networkidle")
@@ -183,7 +184,7 @@ def acceptance(browser, args, rows, errors, external):
         assert len(calls) == 1 and calls[0]["payload"]["compareBuiltins"] is True
         assert "draft" not in calls[0]["payload"]
         expect(page.locator(".mode-tryout")).to_contain_text("两次云端请求")
-        expect(page.get_by_role("group", name="同一输入的内置模式对比")).to_contain_text("可能周五")
+        expect(page.get_by_role("group", name="同一输入的组织方式对比")).to_contain_text("可能周五")
         panes = page.locator(".mode-comparison-pane").evaluate_all("nodes=>nodes.map(e=>{const b=e.getBoundingClientRect();return {left:b.left,top:b.top,width:b.width}})")
         assert len(panes) == 2
         assert all(pane["width"] >= 160 for pane in panes), panes
@@ -211,7 +212,7 @@ def acceptance(browser, args, rows, errors, external):
         expect(page.locator(".mode-preview")).to_have_attribute("data-stale", "true")
         sample.fill("自行输入的合成测试。\n如果没确认，先不要发邀请。")
         page.get_by_role("textbox", name="名称", exact=True).fill("合成项目整理")
-        page.get_by_role("button", name="试用我的 Mode", exact=True).click()
+        page.get_by_role("button", name="试用这条指令", exact=True).click()
         expect(page.locator(".mode-preview-origin")).to_contain_text("文本样例 · 2 个输入片段")
         calls = ledger(page, "mode.preview")
         assert len(calls) == 2
@@ -228,7 +229,7 @@ def acceptance(browser, args, rows, errors, external):
         page.evaluate("window.__speakmodeQA.resultLabel='已完成的旧来源预览'")
         compare(page)
         page.evaluate("Object.assign(window.__speakmodeQA,{delayPreview:true,resultLabel:'迟到的旧来源输出'})")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingPreview.length===1")
         pending_id = ledger(page, "mode.preview")[-1]["payload"]["runId"]
         # Simulate a change made by another native window, then let the real
@@ -259,7 +260,7 @@ def acceptance(browser, args, rows, errors, external):
         expect(page.locator(".mode-preview")).to_contain_text("已完成的旧来源预览")
         expect(page.locator(".mode-preview")).not_to_contain_text("迟到的旧来源输出")
         page.evaluate("Object.assign(window.__speakmodeQA,{delayPreview:false,resultLabel:'已替换来源的新预览'})")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
         if removed:
             expect(page.locator("#mode-sample-error")).to_contain_text("这条记录已不可用")
             assert len(ledger(page, "mode.preview")) == 2
@@ -276,7 +277,7 @@ def acceptance(browser, args, rows, errors, external):
     def stale_and_cancel(page):
         open_editor(page)
         page.evaluate("Object.assign(window.__speakmodeQA,{delayPreview:true,resultLabel:'旧请求'})")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingPreview.length===1")
         first_id = ledger(page, "mode.preview")[0]["payload"]["runId"]
         page.get_by_role("textbox", name="输入样例", exact=True).fill("新的合成输入，如果没确认，不要发邀请。")
@@ -289,7 +290,7 @@ def acceptance(browser, args, rows, errors, external):
         page.wait_for_timeout(100)
         expect(page.locator(".mode-preview")).not_to_contain_text("旧请求")
         page.evaluate("Object.assign(window.__speakmodeQA,{delayPreview:true,resultLabel:'已取消请求'})")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingPreview.length===1")
         page.get_by_role("button", name="取消试用", exact=True).click()
         expect(page.locator(".mode-preview")).to_contain_text("已取消本次试用")
@@ -304,12 +305,12 @@ def acceptance(browser, args, rows, errors, external):
     def trial_failure(page):
         open_editor(page)
         compare(page)
-        previous_text = page.get_by_role("group", name="同一输入的内置模式对比").inner_text()
+        previous_text = page.get_by_role("group", name="同一输入的组织方式对比").inner_text()
         page.evaluate("window.__speakmodeQA.failNextPreview=true")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
-        expect(page.get_by_role("alert")).to_contain_text("合成模型请求失败")
-        expect(page.get_by_role("button", name="对比轻整理与结构", exact=True)).to_be_enabled()
-        assert page.get_by_role("group", name="同一输入的内置模式对比").inner_text() == previous_text
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
+        expect(page.locator(".mode-tryout [role=alert]").filter(has_text="合成模型请求失败")).to_be_visible()
+        expect(page.get_by_role("button", name="对比两种组织方式", exact=True)).to_be_enabled()
+        assert page.get_by_role("group", name="同一输入的组织方式对比").inner_text() == previous_text
         return {"previousPreviewRetained": True, "retryEnabled": True}
 
     case("trial-failure-retains-result", trial_failure)
@@ -317,15 +318,15 @@ def acceptance(browser, args, rows, errors, external):
     def leave_pending(page):
         open_editor(page)
         page.evaluate("window.__speakmodeQA.delayPreview=true")
-        page.get_by_role("button", name="对比轻整理与结构", exact=True).click()
+        page.get_by_role("button", name="对比两种组织方式", exact=True).click()
         page.wait_for_function("window.__speakmodeQA.pendingPreview.length===1")
         run_id = ledger(page, "mode.preview")[0]["payload"]["runId"]
-        page.get_by_role("button", name="返回 Mode 管理", exact=True).click()
-        expect(page.get_by_role("heading", name="Mode 管理", exact=True)).to_be_visible()
+        page.get_by_role("button", name="返回快捷指令", exact=True).click()
+        expect(page.get_by_role("heading", name="快捷指令", exact=True)).to_be_visible()
         page.evaluate("window.__speakmodeQA.resolvePreviews()")
         page.wait_for_timeout(100)
         assert ledger(page, "mode.cancelPreview")[-1]["payload"]["runId"] == run_id
-        expect(page.get_by_role("group", name="同一输入的内置模式对比")).to_have_count(0)
+        expect(page.get_by_role("group", name="同一输入的组织方式对比")).to_have_count(0)
         return {"unmountCancelsCorrectRun": run_id, "noLateEditorReopen": True}
 
     case("trial-unmount-cancels", leave_pending)

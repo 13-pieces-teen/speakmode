@@ -13,13 +13,28 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 pub enum HotkeyEvent {
     Ready,
     Toggle(Instant),
+    Command(Instant, &'static str),
     Captured(String),
     LifecycleReset(String),
     Unavailable(String),
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct HotkeyIntent { pub at: Instant, pub lifecycle_epoch: u64 }
+pub(crate) struct CommandBinding { pub slot: &'static str, pub version: u64 }
+
+impl CommandBinding {
+    pub fn resolve(self, preferences: &crate::core::Preferences) -> Option<&str> {
+        if preferences.version != self.version { return None; }
+        preferences.command_shortcuts.get(self.slot).map(String::as_str)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HotkeyIntent {
+    pub at: Instant,
+    pub lifecycle_epoch: u64,
+    pub command: Option<CommandBinding>,
+}
 
 /// One consumer preserves physical gesture order even when startup or stop
 /// inspection yields. Intent time is retained instead of using dequeue time.
@@ -35,12 +50,14 @@ pub struct ShortcutTap {
     started: Option<Instant>,
     cancelled: bool,
     held: HashSet<Key>,
+    // Reconciled releases may clear unrelated keys without rearming a held command.
+    command_latches: HashSet<Key>,
     maximum: Duration,
 }
 
 impl ShortcutTap {
     pub fn new(shortcut: Hotkey, maximum: Duration) -> Self {
-        Self { shortcut, started: None, cancelled: false, held: HashSet::new(), maximum }
+        Self { shortcut, started: None, cancelled: false, held: HashSet::new(), command_latches: HashSet::new(), maximum }
     }
     pub fn reset(&mut self) {
         self.started = None;
@@ -66,12 +83,25 @@ impl ShortcutTap {
     fn observe_without_trigger(&mut self, event: KeyEvent) {
         self.reset();
         if let Some(key) = event.key {
+            if !event.is_key_down { self.command_latches.remove(&key); }
             if event.is_key_down { self.held.insert(key); } else { self.held.remove(&key); }
         }
+    }
+    /// Only enabled physical events enter this path. The main tap still sees
+    /// every key, so using a combination cancels any pending modifier-only tap.
+    fn physical_gesture(&mut self, event: KeyEvent, now: Instant) -> Option<HotkeyEvent> {
+        let fresh = event.is_key_down && self.held.is_empty();
+        if self.feed_observed(event, handy_keys::KeyOrigin::Physical, now) {
+            return Some(HotkeyEvent::Toggle(now));
+        }
+        if !fresh { return None; }
+        let slot = crate::core::command_slot(event.key, event.modifiers)?;
+        self.command_latches.insert(event.key?).then_some(HotkeyEvent::Command(now, slot))
     }
     pub fn feed(&mut self, event: KeyEvent, now: Instant) -> bool {
         let was_held = event.key.is_some_and(|k| self.held.contains(&k));
         if let Some(key) = event.key {
+            if !event.is_key_down { self.command_latches.remove(&key); }
             if event.is_key_down { self.held.insert(key); } else { self.held.remove(&key); }
         }
         let match_mods = self.shortcut.modifiers.matches(event.modifiers);
@@ -216,6 +246,20 @@ impl HotkeyService {
     }
     pub fn refresh(&self) -> Result<()> { self.ack(Command::Refresh) }
     #[cfg(test)]
+    pub(crate) fn test_shortcut_setup_service() -> Self {
+        Self::start_worker(Duration::from_secs(1), |rx, stopping, ready| {
+            ready.send(Ok(())).unwrap();
+            while !stopping.load(Ordering::SeqCst) {
+                match rx.recv_timeout(Duration::from_millis(5)) {
+                    Ok(Command::Capture(_, ack) | Command::Replace(_, ack)) => ack.apply(|| Ok(())),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    _ => panic!("unexpected shortcut setup command"),
+                }
+            }
+        }).unwrap()
+    }
+    #[cfg(test)]
     pub(crate) fn test_refresh_service(refresh: impl Fn() -> std::result::Result<(), String> + Send + 'static) -> Self {
         Self::start_worker(Duration::from_secs(1), move |rx, stopping, ready| {
             ready.send(Ok(())).unwrap();
@@ -354,7 +398,11 @@ fn run(shortcut: Hotkey, maximum: Duration, control: Receiver<Command>, stopping
                 }
             },
             Ok(ObservedEvent::Key { event, origin: KeyOrigin::Physical, at }) if enabled => {
-                if tap.feed_observed(event, KeyOrigin::Physical, at) && (tap.shortcut.key.is_some() || !unrelated_key_is_held()) { callback(HotkeyEvent::Toggle(at)); }
+                if let Some(gesture) = tap.physical_gesture(event, at) {
+                    if !matches!(gesture, HotkeyEvent::Toggle(_)) || tap.shortcut.key.is_some() || !unrelated_key_is_held() {
+                        callback(gesture);
+                    }
+                }
             },
             Ok(ObservedEvent::Key { event, origin: KeyOrigin::Physical, .. }) => tap.observe_without_trigger(event),
             Err(handy_keys::Error::Timeout) => {},
@@ -392,6 +440,36 @@ mod tests {
         KeyEvent { modifiers, key: Some(value), is_key_down: down, changed_modifier: None }
     }
     fn tap() -> ShortcutTap { ShortcutTap::new("alt_right".parse().unwrap(), Duration::from_secs(1)) }
+    #[test]
+    fn command_shortcuts_accept_only_fresh_exact_physical_chords() {
+        use Modifiers as M;
+        let now = Instant::now();
+        let mut tap = tap();
+        let combo = M::SHIFT_RIGHT | M::CTRL_LEFT;
+        for (trigger, slot) in [(Key::F1,"F1"), (Key::F8,"F8")] {
+            let down = key(trigger, combo, true);
+            let up = key(trigger, combo, false);
+            assert!(matches!(tap.physical_gesture(down, now), Some(HotkeyEvent::Command(_, k)) if k == slot));
+            assert!(tap.physical_gesture(down, now).is_none());
+            tap.reset();
+            assert!(!tap.feed_observed(up, handy_keys::KeyOrigin::Reconciled, now));
+            assert!(tap.physical_gesture(down, now).is_none());
+            assert!(tap.physical_gesture(up, now).is_none());
+            tap.observe_without_trigger(down); // pressed during capture or suspension
+            assert!(tap.physical_gesture(down, now).is_none());
+            tap.observe_without_trigger(up);
+            assert!(matches!(tap.physical_gesture(down, now), Some(HotkeyEvent::Command(_, _))));
+            tap.physical_gesture(up, now);
+        }
+        for (trigger, mods) in [(Key::F9, combo), (Key::F1, M::CTRL_LEFT), (Key::F1, combo | M::OPT_LEFT)] {
+            assert!(tap.physical_gesture(key(trigger, mods, true), now).is_none());
+            assert!(tap.physical_gesture(key(trigger, mods, false), now).is_none());
+        }
+        tap.physical_gesture(key(Key::K, combo, true), now);
+        assert!(tap.physical_gesture(key(Key::F1, combo, true), now).is_none());
+        let mut primary = ShortcutTap::new("ctrl+shift+f1".parse().unwrap(), Duration::from_secs(1));
+        assert!(matches!(primary.physical_gesture(key(Key::F1, combo, true), now), Some(HotkeyEvent::Toggle(_))));
+    }
     #[test]
     fn all_configured_shortcuts_emit_one_toggle_per_press_and_release() {
         use handy_keys::Modifiers as M;

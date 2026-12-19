@@ -71,7 +71,7 @@ python -X utf8 scripts/window-loading-browser-qa.py
 | 路径 | 内容 |
 | --- | --- |
 | `app/src/` | React 页面、组件、typed bridge、来源对照与录音浮层 |
-| `app/src-tauri/src/engine/` | 会话状态、取消、场合、整理与一次性输入协调 |
+| `app/src-tauri/src/engine/` | 会话状态、取消、指令选择、整理与一次性输入协调 |
 | `app/src-tauri/src/platform/` | WASAPI 采音、重采样、全局快捷键与 UIA/Win32 输入 |
 | `app/src-tauri/src/cloud/` | 供应商目录、ASR 协议、整理适配与系统凭据 |
 | `app/src-tauri/src/core/` | SQLite worker、持久化、版本恢复与提交仲裁 |

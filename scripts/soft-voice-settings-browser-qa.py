@@ -160,14 +160,14 @@ def main():
                     assert before["softVoiceEnabled"] is True and before["defaultModeId"]=="auto",before
                     row["enabled"]=snapshot(page,args.out,tag+"-enabled")
                     # Output Mode changes are independent of the input enhancement flag.
-                    page.get_by_role("combobox",name="新口述默认场合",exact=True).click()
-                    page.get_by_role("option",name="文档写作",exact=True).click()
-                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
+                    page.get_by_role("combobox",name="新口述默认指令",exact=True).click()
+                    page.get_by_role("option",name="写成邮件",exact=True).click()
+                    expect(page.get_by_role("combobox",name="新口述默认指令",exact=True)).to_contain_text("写成邮件")
                     expect(toggle).to_be_checked()
                     page.reload(wait_until="networkidle")
                     open_settings(page)
                     expect(toggle).to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
+                    expect(page.get_by_role("combobox",name="新口述默认指令",exact=True)).to_contain_text("写成邮件")
                     row["reload"]=snapshot(page,args.out,tag+"-reload")
                     # A rejected native command must not show a successful toggle or reset the Mode.
                     page.evaluate("window.__speakmodeQA.failNextPreference=true")
@@ -177,12 +177,12 @@ def main():
                     expect(toggle).to_be_enabled()
                     toggle.click()
                     expect(toggle).not_to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("文档写作")
+                    expect(page.get_by_role("combobox",name="新口述默认指令",exact=True)).to_contain_text("写成邮件")
                     toggle.click()
                     expect(toggle).to_be_checked()
                     page.get_by_role("button",name="恢复默认设置",exact=True).click()
                     expect(toggle).not_to_be_checked()
-                    expect(page.get_by_role("combobox",name="新口述默认场合",exact=True)).to_contain_text("自动")
+                    expect(page.get_by_role("combobox",name="新口述默认指令",exact=True)).to_contain_text("智能整理")
                     row["reset"]=snapshot(page,args.out,tag+"-reset")
                     row["ledger"]=page.evaluate("window.__speakmodeQA.ledger")
                     assert not any(e["name"].startswith(("session.","credential.")) or e["name"] in ("result.copy","mode.preview") for e in row["ledger"]),row["ledger"]

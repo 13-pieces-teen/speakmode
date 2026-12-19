@@ -178,7 +178,7 @@ def main():
                         config=calls(page,'personalization.save')[-1]['payload']['config']
                         assert config['enabled'] and config['profiles']==[] and config['preferences']['sentenceStyle']=='concise'
                     elif name=='save-before-trial':
-                        page.get_by_role('combobox',name='试写场合',exact=True).click()
+                        page.get_by_role('combobox',name='试写指令',exact=True).click()
                         page.get_by_role('option',name='文档写作',exact=True).click()
                         trial=page.get_by_role('textbox',name='试写口述原文',exact=True)
                         text='周五开会。\n请提前准备材料。'
@@ -265,7 +265,7 @@ def main():
                     elif name=='scope-trial-sync':
                         page.get_by_role('combobox',name='表达习惯适用范围').click()
                         page.get_by_role('option',name='文档场合覆盖',exact=True).click()
-                        expect(page.get_by_role('combobox',name='试写场合')).to_contain_text('文档写作')
+                        expect(page.get_by_role('combobox',name='试写指令')).to_contain_text('文档写作')
                         page.get_by_role('button',name='为文档单独设置').click()
                         page.get_by_role('button',name='正式',exact=True).click()
                         page.get_by_role('button',name='保存并试写').click()
@@ -359,14 +359,14 @@ def main():
                     elif name=='scope-availability':
                         expect(page.get_by_role('button',name='对比整理',exact=True)).to_be_disabled()
                         expect(page.get_by_text('通用场合还没有可参考的背景或习惯。',exact=True)).to_be_visible()
-                        page.get_by_role('combobox',name='试写场合',exact=True).click()
+                        page.get_by_role('combobox',name='试写指令',exact=True).click()
                         page.get_by_role('option',name='文档写作',exact=True).click()
                         expect(page.get_by_role('button',name='对比整理',exact=True)).to_be_enabled()
-                        page.get_by_role('combobox',name='试写场合',exact=True).click()
-                        page.get_by_role('option',name='自动',exact=True).click()
+                        page.get_by_role('combobox',name='试写指令',exact=True).click()
+                        page.get_by_role('option',name='智能整理',exact=True).click()
                         expect(page.get_by_role('button',name='对比整理',exact=True)).to_be_disabled()
                         page.get_by_role('button',name='切换到文档写作',exact=True).click()
-                        expect(page.get_by_role('combobox',name='试写场合',exact=True)).to_contain_text('文档写作')
+                        expect(page.get_by_role('combobox',name='试写指令',exact=True)).to_contain_text('文档写作')
                         expect(page.locator('.trial-applies')).to_contain_text('AI 后端开发')
                         assert not calls(page,'personalization.compare')
                         page.get_by_role('button',name='对比整理',exact=True).click()

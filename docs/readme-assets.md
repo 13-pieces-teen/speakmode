@@ -9,8 +9,8 @@ README 展示品牌插画、流程示意和当前前端截图，素材位于 `do
 | `hero.webp` | 本轮使用内置 imagegen 生成的品牌插画，无应用界面或效果指标；由 PNG 无损转换为 WebP。 |
 | `status.svg` | 项目原生矢量标签，标明源码版本、平台、自备 Key 与技术栈。 |
 | `workflow.gif` | 已制作的 HyperFrames 流程示意，12 秒、960 × 540、18 fps；展示自定义快捷键，用于说明开始录音、整理和输入文本框的顺序。 |
-| `home.png` | 当前生产前端首页，显示固定邮件示例。 |
-| `scenes.png` | 同一首页展开五种内置场合菜单。 |
+| `home.png` | 首页展示最近成稿、三种快捷改写和自定义指令入口。 |
+| `scenes.png` | 快捷指令库选中「给 AI 的任务」，显示本地示例与自定义指令。 |
 | `history.png` | 当前历史详情，展开识别稿与成稿对照。 |
 | `dictionary.png` | 当前个人词典，使用九个预置示例词。 |
 | `personalization.png` | 当前个性化页面，使用示例身份与表达习惯。 |
@@ -27,7 +27,7 @@ npm --prefix app run build
 python scripts/capture-readme-assets.py
 ```
 
-工具复用已有的隔离浏览器夹具，只访问本机回环地址。需要本机已有 Python Playwright 与 Microsoft Edge。它临时启动并关闭生产构建预览，截图写入素材目录，采集收据写入 `.validation/readme-assets/` 的独立子目录。
+只更新首页和指令库时可使用 `python scripts/capture-readme-assets.py --only home scenes`。工具复用已有的隔离浏览器夹具，只访问本机回环地址。需要本机已有 Python Playwright 与 Microsoft Edge。它临时启动并关闭生产构建预览，截图写入素材目录，采集收据写入 `.validation/readme-assets/` 的独立子目录。
 
 ## 封面生成
 

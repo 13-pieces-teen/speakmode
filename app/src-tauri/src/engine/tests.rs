@@ -106,6 +106,7 @@ pub(super) fn install(hub: &AppHub, id: &str, phase: SessionPhase, worker_releas
     let mode = hub.db.mode_snapshot("auto", None).unwrap();
     let mut i=hub.inner.lock().unwrap();i.guards.insert(id.into(),Arc::new(CommitGuard::new(id.into(),7)));
     i.active = Some(ActiveSession {
+        command_slot: None,
         personalization:hub.db.snapshot().personalization,personalization_commit:None,
         onboarding_lesson:None,
         diagnostic_trace:None,caption_render_token:None,

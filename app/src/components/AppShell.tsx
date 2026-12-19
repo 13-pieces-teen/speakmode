@@ -10,7 +10,7 @@ import './AppShell.css';
 const destinations = [
   ['home', '首页', HomeIcon],
   ['history', '历史记录', CounterClockwiseClockIcon],
-  ['modes', '场合', MixerHorizontalIcon],
+  ['modes', '快捷指令', MixerHorizontalIcon],
   ['dictionary', '词典', ReaderIcon],
   ['personalization', '个性化', PersonIcon],
   ['settings', '设置', GearIcon],
