@@ -714,9 +714,25 @@ impl AppHub {
         if i.preview.as_ref().is_some_and(|(id,_)|id==run){i.preview.take().unwrap().1.cancel();}
         Ok(json!({"runId":run,"cancelled":true}))
     }
-    fn begin_shortcut_capture(&self,p:&Value)->Result<Value>{self.begin_shortcut_capture_with(p,||{
-        let hooks=self.hooks.lock().unwrap();hooks.as_ref().ok_or_else(||ApiError::new("shortcut_unavailable","native","快捷键监听未就绪"))?.set_capture(true)?;Ok(())
-    })}
+    fn update_capture_listener(&self, enabled: bool) -> Result<()> {
+        let hooks = self.hooks.lock().unwrap();
+        // A macOS permission change can prevent listener startup or terminate
+        // the worker between ON and OFF. No worker can retain a capture in
+        // those two states. A live worker still owes a real ACK, even when
+        // stopping or when a previous request timed out.
+        #[cfg(target_os = "macos")]
+        if hooks.as_ref().is_none_or(|hook| hook.owner_released()) {
+            return if enabled {
+                Err(ApiError::new("shortcut_unavailable", "native",
+                    "快捷键监听未就绪。请在辅助功能中允许 SpeakMode，返回后重新检查。"))
+            } else { Ok(()) };
+        }
+        hooks.as_ref().ok_or_else(||ApiError::new("shortcut_unavailable","native","快捷键监听未就绪"))?.set_capture(enabled)?;
+        Ok(())
+    }
+    fn begin_shortcut_capture(&self,p:&Value)->Result<Value>{
+        self.begin_shortcut_capture_with(p,||self.update_capture_listener(true))
+    }
     // The injectable ACK is used only by controller tests; production always
     // waits for HotkeyService's bounded native acknowledgement.
     fn begin_shortcut_capture_with(&self,p:&Value,ack:impl FnOnce()->Result<()>)->Result<Value> {
@@ -730,9 +746,7 @@ impl AppHub {
         i.shortcut_capture=Some(id.clone());i.capture_commit_guard=Some(Arc::new(CommitGuard::new(format!("capture:{id}"),0)));drop(i);ack()?;
         Ok(json!({"captureId":id,"capturing":true}))
     }
-    fn cancel_shortcut_capture(&self,p:&Value)->Result<Value>{self.cancel_shortcut_capture_with(p,||{
-        let hooks=self.hooks.lock().unwrap();hooks.as_ref().ok_or_else(||ApiError::new("shortcut_unavailable","native","快捷键监听未就绪"))?.set_capture(false)?;Ok(())
-    })}
+    fn cancel_shortcut_capture(&self,p:&Value)->Result<Value>{self.cancel_shortcut_capture_with(p,||self.update_capture_listener(false))}
     fn cancel_shortcut_capture_with(&self,p:&Value,ack:impl FnOnce()->Result<()>)->Result<Value> {
         let id=operation_id(p,"captureId")?.to_owned();
         {let mut i=self.inner.lock().unwrap();cancel_operation(&mut i,&format!("capture:{id}"))?;
@@ -754,9 +768,7 @@ impl AppHub {
         self.shortcut_focus_epoch.fetch_add(1,std::sync::atomic::Ordering::SeqCst)+1
     }
     pub fn cancel_shortcut_capture_id(&self,id:&str)->Result<()> {self.cancel_shortcut_capture(&json!({"captureId":id})).map(|_|())}
-    pub fn cancel_shortcut_capture_at_focus_epoch(&self,epoch:u64)->Result<()> {self.cancel_shortcut_capture_at_focus_epoch_with(epoch,||{
-        let hooks=self.hooks.lock().unwrap();hooks.as_ref().ok_or_else(||ApiError::new("shortcut_unavailable","native","快捷键监听未就绪"))?.set_capture(false)?;Ok(())
-    })}
+    pub fn cancel_shortcut_capture_at_focus_epoch(&self,epoch:u64)->Result<()> {self.cancel_shortcut_capture_at_focus_epoch_with(epoch,||self.update_capture_listener(false))}
     fn cancel_shortcut_capture_at_focus_epoch_with(&self,epoch:u64,ack:impl FnOnce()->Result<()>)->Result<()> {
         let id={let mut i=self.inner.lock().unwrap();
             if self.shortcut_focus_epoch.load(std::sync::atomic::Ordering::SeqCst)!=epoch||self.shortcut_capture_available.load(std::sync::atomic::Ordering::SeqCst){return Ok(());}

@@ -1297,6 +1297,29 @@ async fn candidate_cancel_before_start_invalidates_run_without_credentials() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn shortcut_missing_mac_listener_cannot_trap_the_editor_on_cancel_or_blur() {
+    let h = hub();
+    let first = json!({"captureId":"without-permission"});
+    assert!(h.begin_shortcut_capture(&first).is_err());
+    h.cancel_shortcut_capture(&first).unwrap();
+    assert!(h.inner.lock().unwrap().shortcut_capture.is_none());
+    let service = crate::platform::hotkeys::HotkeyService::test_shortcut_setup_service();
+    *h.hooks.lock().unwrap() = Some(service);
+    let second = json!({"captureId":"lost-permission"});
+    h.begin_shortcut_capture(&second).unwrap();
+    h.hooks.lock().unwrap().as_mut().unwrap().shutdown(std::time::Duration::from_secs(1)).unwrap();
+    let epoch = h.shortcut_capture_focus_changed(false);
+    h.cancel_shortcut_capture_at_focus_epoch(epoch).unwrap();
+    assert!(h.inner.lock().unwrap().shortcut_capture.is_none());
+    h.shortcut_capture_focus_changed(true);
+    let third = json!({"captureId":"fresh-permission"});
+    *h.hooks.lock().unwrap() = Some(crate::platform::hotkeys::HotkeyService::test_shortcut_setup_service());
+    h.begin_shortcut_capture(&third).unwrap();
+    h.cancel_shortcut_capture(&third).unwrap();
+}
+
+#[test]
 fn shortcut_capture_cancel_before_begin_invalidates_id_without_native_ack() {
     let h=hub();h.cancel_shortcut_capture_with(&json!({"captureId":"late"}),||panic!("there is no native owner")).unwrap();
     assert_eq!(h.begin_shortcut_capture_with(&json!({"captureId":"late"}),||panic!("cancelled identity must not reach ON")).unwrap_err().code,"operation_expired");

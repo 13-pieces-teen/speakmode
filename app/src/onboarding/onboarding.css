@@ -265,3 +265,5 @@
 .ob-editing-shortcut .shortcut-capture.rt-Button { margin:8px 0; min-height:42px; }
 .ob-editing-shortcut .shortcut-actions { margin-top:9px; }
 .ob-editing-shortcut .shortcut-status { margin-top:6px; }
+.ob-shortcut-stage > .environment-banner { margin:12px 0; text-align:left; flex-shrink:0; }
+.ob-shortcut-stage:has(> .environment-banner) .ob-keyboard { display:none; }

@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {CheckCircledIcon, CheckIcon, CursorTextIcon, KeyboardIcon} from '@radix-ui/react-icons';
+import {MacPermissions} from '../components/MacPermissions';
 import {VoiceMark} from '../components/VoiceMark';
 import {ModeIcon} from '../components/ui';
 import {builtinModes, type BuiltinModeOption} from '../modes';
@@ -33,6 +34,7 @@ export function WelcomeStage() {
 export function ShortcutStage({shortcut, tested, capturing}:{shortcut:string; tested:boolean; capturing:boolean}) {
   return <div className="ob-shortcut-stage">
     <div className="ob-card-heading"><KeyboardIcon/>录音快捷键<span className="ob-badge">仅测试按键</span></div>
+    <MacPermissions/>
     <div className="ob-keyboard" aria-hidden="true">
       {[6,5].map(count => <div key={count} className="ob-key-row">
         {Array.from({length:count},(_,i) => <span key={i}/>)}

@@ -400,17 +400,17 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
         按 Esc 取消，Tab 切换按钮。
       </p>
       <div className="shortcut-input-row">
-      <Button ref={captureRef} type="button" size="2" variant="outline"
-        className="shortcut-capture" aria-label="捕获新快捷键"
-        aria-describedby={`${helpId} ${boundaryId}${error ? ` ${errorId}` : ''}`}
-        disabled={pending || !captureReady || committed} onKeyDown={capture}>
-        <KeyboardIcon aria-hidden="true" />
-        {candidate ? <Kbd className="shortcut-candidate">{candidate}</Kbd> : <span>在此按下快捷键</span>}
-      </Button>
-      {isMacOS && <Button type="button" size="2" variant={candidate === 'Fn' ? 'solid' : 'soft'}
-        className="shortcut-fn" aria-pressed={candidate === 'Fn'}
-        disabled={pending || !captureReady || committed || unavailable}
-        onClick={() => chooseCandidate('Fn')}>选择 Fn</Button>}
+        <Button ref={captureRef} type="button" size="2" variant="outline"
+          className="shortcut-capture" aria-label="捕获新快捷键"
+          aria-describedby={`${helpId} ${boundaryId}${error ? ` ${errorId}` : ''}`}
+          disabled={pending || !captureReady || committed} onKeyDown={capture}>
+          <KeyboardIcon aria-hidden="true" />
+          {candidate ? <Kbd className="shortcut-candidate">{candidate}</Kbd> : <span>在此按下快捷键</span>}
+        </Button>
+        {isMacOS && <Button type="button" size="2" variant={candidate === 'Fn' ? 'solid' : 'soft'}
+          className="shortcut-fn" aria-pressed={candidate === 'Fn'}
+          disabled={pending || !captureReady || committed || unavailable}
+          onClick={() => chooseCandidate('Fn')}>选择 Fn</Button>}
       </div>
       <p className="shortcut-boundary" id={boundaryId}>{isMacOS && candidate === 'Fn'
         ? '轻按并松开 Fn / 🌐。若同时切换输入法或弹出表情，请在系统设置 → 键盘中将单按 Fn 设为“不执行任何操作”。'
