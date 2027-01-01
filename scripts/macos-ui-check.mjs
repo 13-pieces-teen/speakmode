@@ -14,6 +14,13 @@ for(const platform of ['MacIntel','Win32']){
   await writeFile(dir+'/'+name+'.mjs',compiled);
  }
  const prefs=await import(pathToFileURL(dir+'/preferences.mjs'));
+ const keyboard=await import(pathToFileURL(dir+'/platform.mjs'));
+ const mac=platform==='MacIntel';
+ assert.equal(keyboard.primaryModifier,mac?'⌘':'Ctrl');
+ assert.equal(keyboard.primaryAria,mac?'Meta':'Control');
+ assert.equal(keyboard.hasPrimaryModifier({ctrlKey:!mac,metaKey:mac}),true);
+ assert.equal(keyboard.hasPrimaryModifier({ctrlKey:mac,metaKey:!mac}),false);
+ assert.equal(keyboard.hasPrimaryModifier({ctrlKey:true,metaKey:true}),false);
  const apps=await import(pathToFileURL(dir+'/appWriting.mjs'));
  assert.equal(prefs.shortcutLabel('alt_right'),platform==='MacIntel'?'右 Option':'右 Alt');
  assert.equal(prefs.defaultPreferences.recorderCaptionsEnabled,false);
@@ -21,6 +28,15 @@ for(const platform of ['MacIntel','Win32']){
  assert.equal(nativePreferences.shortcut,'alt_right');
  assert.equal(nativePreferences.recorderCaptionsEnabled,true);
  assert.equal(prefs.fromNativePreferences(nativePreferences).recorderCaptionsEnabled,true);
+ // The pre-commands Mac profile has no commandShortcuts. A new binding
+ // must survive a subsequent native settings refresh without losing Option.
+ const legacy={...nativePreferences};
+ delete legacy.commandShortcuts;
+ const migrated=prefs.fromNativePreferences(legacy);
+ assert.deepEqual(migrated.commandShortcuts,{});
+ const saved=prefs.toNativePatch({...migrated,commandShortcuts:{F2:'fixture-mode'}});
+ assert.equal(saved.shortcut,'alt_right');
+ assert.deepEqual(prefs.fromNativePreferences(saved).commandShortcuts,{F2:'fixture-mode'});
  delete nativePreferences.recorderCaptionsEnabled;
  assert.equal(prefs.fromNativePreferences(nativePreferences).recorderCaptionsEnabled,false);
  for(const shortcut of ['alt_right','ctrl+shift+k','option_left+space','command_right+shift+k']){

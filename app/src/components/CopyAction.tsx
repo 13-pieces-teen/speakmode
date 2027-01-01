@@ -1,3 +1,4 @@
+import { primaryModifier } from '../platform';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Button, TextArea } from '@radix-ui/themes';
 import { LucianCopyMark } from './LucianCopyMark';
@@ -85,7 +86,7 @@ export function CopyAction({ record, label = '复制', children, sourceOnly = !r
     {manual && <section className="copy-recovery" aria-label="手动复制结果" onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); closeManual(); }
     }}>
-      <p id={explanationId}>自动复制未完成。文字已选中，按 Ctrl + C 手动复制。</p>
+      <p id={explanationId}>自动复制未完成。文字已选中，按 {primaryModifier} + C 手动复制。</p>
       <TextArea ref={textRef} aria-label="需要复制的结果" aria-describedby={explanationId} value={manual} readOnly rows={6} />
       <div className="copy-recovery-actions"><Button variant="soft" color="gray" onClick={closeManual}>收起</Button></div>
     </section>}

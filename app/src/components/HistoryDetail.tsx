@@ -1,3 +1,4 @@
+import { hasPrimaryModifier, primaryAria, primaryModifier } from '../platform';
 import {Fragment,useCallback,useEffect,useId,useMemo,useRef,useState} from 'react';
 import {Button,DropdownMenu,Select,TextArea} from '@radix-ui/themes';
 import {ArrowLeftIcon,ChevronDownIcon,ChevronUpIcon,ClockIcon,InfoCircledIcon,Pencil2Icon,ReaderIcon,ResetIcon,TimerIcon,TrashIcon} from '@radix-ui/react-icons';
@@ -232,14 +233,14 @@ export function HistoryDetail({record,onBack,keyword='',rewriteRequest,onRewrite
     {editing?<div className="history-edit-form">
      <TextArea ref={editor} aria-label="编辑当前文本" value={editText} onChange={e=>setEditText(e.target.value)}
       readOnly={Boolean(busy)} rows={12} aria-invalid={!editText.trim()} onKeyDown={event=>{
-       if(event.ctrlKey&&!event.shiftKey&&!event.altKey&&event.key.toLowerCase()==='s'&&!event.nativeEvent.isComposing){
+       if(hasPrimaryModifier(event)&&!event.shiftKey&&!event.altKey&&event.key.toLowerCase()==='s'&&!event.nativeEvent.isComposing){
         event.preventDefault();submitEdit();
        }
       }}/>
      <div className="history-panel-actions">
-      {editText.trim()?<span className="muted">Ctrl + S 保存</span>:<span role="alert" className="inline-error">结果不能为空。</span>}
+      {editText.trim()?<span className="muted">{primaryModifier} + S 保存</span>:<span role="alert" className="inline-error">结果不能为空。</span>}
       <Button variant="soft" color="gray" disabled={Boolean(busy)} onClick={cancelEdit}>取消修改</Button>
-      <Button aria-keyshortcuts="Control+s" disabled={!canSaveEdit} loading={busy==='edit'} onClick={submitEdit}>保存修改</Button>
+      <Button aria-keyshortcuts={primaryAria + "+S"} disabled={!canSaveEdit} loading={busy==='edit'} onClick={submitEdit}>保存修改</Button>
      </div>
     </div>:keyword?<HistoryReader key={String(showingOriginal)+record.revision} text={visibleText} keyword={keyword}
       other={showingOriginal?'成稿':'识别稿'}

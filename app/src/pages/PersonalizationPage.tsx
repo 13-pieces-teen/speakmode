@@ -1,3 +1,4 @@
+import { hasPrimaryModifier, primaryAria, primaryModifier } from '../platform';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertDialog, Button, Checkbox, Select, Switch, TextArea, TextField } from '@radix-ui/themes';
 import {
@@ -363,7 +364,7 @@ export function PersonalizationPage({
           event.nativeEvent.isComposing ||
           event.altKey ||
           event.shiftKey ||
-          !event.ctrlKey ||
+          !hasPrimaryModifier(event) ||
           event.key.toLowerCase() !== 's'
         )
           return;
@@ -843,8 +844,8 @@ export function PersonalizationPage({
                     放弃修改
                   </Button>
                   <Button
-                    aria-keyshortcuts="Control+S"
-                    title="保存修改 (Ctrl + S)"
+                    aria-keyshortcuts={primaryAria + "+S"}
+                    title={`保存修改 (${primaryModifier} + S)`}
                     variant={noConsent ? 'soft' : 'solid'}
                     disabled={!dirty || !!invalid || comparing}
                     loading={saving}
