@@ -4,6 +4,7 @@ import {useDesktop} from '../services/DesktopProvider';
 import {errorMessage} from '../services/bridge';
 import {MicrophoneIcon} from '../components/VoiceMark';
 import {WindowChrome} from '../components/WindowChrome';
+import {MacPermissions} from '../components/MacPermissions';
 import {ProviderSettings} from '../components/ProviderSettings';
 import {ShortcutEditor} from '../components/ShortcutEditor';
 import {shortcutCanonical, shortcutLabel} from '../preferences';
@@ -195,6 +196,7 @@ export function OnboardingFlow({state}:{state:OnboardingState}) {
           {step === 'setup' && <div className="ob-setup-card">
             <div className="ob-card-heading"><MicrophoneIcon/><span>{canSetupContinue ? '设备与服务已设置' : '检查录音设置'}</span><span className="ob-badge">本机设置</span></div>
             <div className="ob-setup-scroll">
+              <MacPermissions/>
               <label className="ob-field" htmlFor="ob-microphone">录音麦克风
                 <select id="ob-microphone" value={desktop.preferences.microphoneId ?? ''} disabled={pending || desktop.devicesStatus !== 'ready'}
                   onChange={event => {

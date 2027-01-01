@@ -123,6 +123,12 @@
 
 ## 开始使用
 
+### macOS（源码预览）
+
+见 [macOS 构建与验收](docs/macos.md)。Mac 默认按右 Option 开始和结束录音，在设置中可改为组合键。请先允许麦克风和辅助功能，密钥保存在登录钥匙串。请勿安装 Windows 版本；当前 macOS 预览版需要手动更新。
+
+### Windows
+
 从 [GitHub Releases 下载最新 Windows x64 安装包](https://github.com/13-pieces-teen/speakmode/releases/latest/download/SpeakMode-windows-x64-setup.exe)，安装后即可使用，无需配置开发环境。实际口述需要自备云服务 API Key。
 
 **当前开发版**的首次使用引导支持在本地切换四种写法，查看同一句话的整理效果。完成一次「智能整理」练习即可结束引导，也可再试「列成清单」。
@@ -134,7 +140,7 @@
 准备 Node.js **22.12+**、npm、支持 edition 2024 的 Rust MSVC 工具链、Microsoft C++ Build Tools / Windows SDK，以及 WebView2 Runtime。
 
 ```powershell
-git clone --branch fix/dictation-reliability-20261028 --single-branch https://github.com/13-pieces-teen/speakmode.git
+git clone --branch main --single-branch https://github.com/13-pieces-teen/speakmode.git
 cd speakmode/app
 npm ci
 npm run tauri -- dev --target x86_64-pc-windows-msvc
@@ -150,7 +156,7 @@ npm run tauri -- dev --target x86_64-pc-windows-msvc
 
 ### 数据与控制
 
-- API Key 保存在 **Windows Credential Manager**，由原生后端读取。
+- API Key 在 Windows 保存在 **Windows Credential Manager**，在 Mac 保存在 **登录钥匙串**，由原生后端读取。
 - 音频发送到你选择的识别服务；识别文字与整理规则发送到你选择的文字整理服务。
 - 历史记录在本地管理，可关闭历史保存。个人词典会用于对应识别请求。
 - 输入位置感知与职业画像可选开启；启用后，相关参考内容按设置提供给整理服务。

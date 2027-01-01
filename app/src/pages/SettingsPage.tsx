@@ -254,7 +254,7 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
           <CommandShortcuts disabled={disabled} preferences={preferences}
             onChange={bindings=>handle(update('commandShortcuts',bindings,'指令快捷键'))}/>
         </SettingRow>
-        <SettingRow title="麦克风" description="系统默认会跟随 Windows 的输入设备。" htmlFor="microphone-device" feedback={<SettingFeedback feedback={feedback} target="microphoneId" />}>
+        <SettingRow title="麦克风" description="选择系统默认时，会跟随系统输入设备切换。" htmlFor="microphone-device" feedback={<SettingFeedback feedback={feedback} target="microphoneId" />}>
           <div className="settings-delivery-control">
             <Select.Root value={preferences.microphoneId ?? systemDefault} disabled={disabled || !devicesReady}
               onValueChange={value => handle(update('microphoneId', value === systemDefault ? null : value, '麦克风（下一次口述生效）'))}>
@@ -326,7 +326,7 @@ export function SettingsPage({ initialSection, defaultMode, onDefaultModeChange,
           <Switch id="keep-history" aria-describedby="keep-history-description settings-preview-scope" disabled={disabled} checked={preferences.keepHistory} onCheckedChange={value => handle(update('keepHistory', value, '记录偏好（下一次口述生效）'))} />
         </SettingRow>
         {!preferences.keepHistory && <p className="settings-inline-note">新口述仅保留临时结果与不含正文的使用统计，不写入历史。已有记录不会删除，当前已开始的口述仍按开始时的选择处理。</p>}
-        <SettingRow title="开机启动" description="登录 Windows 后，在托盘中待命，不自动开始录音。" htmlFor="launch-on-startup" feedback={<SettingFeedback feedback={feedback} target="launchOnStartup" />}>
+        <SettingRow title="开机启动" description="登录系统后，在状态菜单中待命，不自动开始录音。" htmlFor="launch-on-startup" feedback={<SettingFeedback feedback={feedback} target="launchOnStartup" />}>
           <Switch id="launch-on-startup" aria-describedby="launch-on-startup-description settings-preview-scope" disabled={disabled} checked={preferences.launchOnStartup} onCheckedChange={value => handle(update('launchOnStartup', value, '开机启动偏好'))} />
         </SettingRow>
       </SettingsSection>
