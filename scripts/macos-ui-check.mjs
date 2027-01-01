@@ -49,6 +49,19 @@ for(const platform of ['MacIntel','Win32']){
  assert.equal(apps.writingApplications[0].id,platform==='MacIntel'?'com.tencent.xinwechat':'wechat.exe');
  const {readMacShortcut}=await import(pathToFileURL(dir+'/macosShortcut.mjs'));
  const event={key:'k',code:'KeyK',ctrlKey:false,altKey:false,shiftKey:false,metaKey:false,nativeEvent:{isComposing:false}};
+ const fn={...event,key:'Fn',code:'Fn'};
+ const result=readMacShortcut(fn);
+ assert.equal(result.value,'Fn',result.error);
+ assert.equal(readMacShortcut({...fn,code:''}).value,'Fn');
+ assert.ok(readMacShortcut({...fn,altKey:true}).error);
+ assert.ok(readMacShortcut({...fn,metaKey:true}).error);
+ if(mac){
+  assert.equal(prefs.shortcutLabel('fn'),'Fn');
+  assert.equal(prefs.shortcutCanonical('Fn'),'fn');
+  const patch=prefs.toNativePatch({...migrated,shortcut:'Fn'});
+  assert.equal(patch.shortcut,'fn');
+  assert.equal(prefs.fromNativePreferences(patch).shortcut,'Fn');
+ }
  assert.equal(readMacShortcut({...event,key:'Alt',code:'AltRight',altKey:true}).value,'右 Option');
  assert.equal(readMacShortcut({...event,metaKey:true,shiftKey:true}).value,'Shift + ⌘ + K');
  assert.ok(readMacShortcut({...event,code:'KeyV',metaKey:true}).error);

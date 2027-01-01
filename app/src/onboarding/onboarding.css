@@ -254,3 +254,14 @@
   .ob-provider .setting-row:has(#provider-asr-provider,#provider-rewrite-provider,#provider-region) { grid-template-columns:90px minmax(0,1fr); gap:6px; }
   .ob-provider .settings-select.rt-SelectTrigger { height:33px; min-height:33px; padding-inline:9px; font-size:12px; }
 }
+
+/* The guide footer owns its own row. Reserve the visible pane for the
+   capture controls instead of pushing Apply / Cancel below the fold. */
+.ob-copy.ob-editing-shortcut { padding-block:8px; }
+.ob-editing-shortcut :is(.ob-eyebrow,.ob-description,.shortcut-current,.ob-shortcut-config>p) { display:none; }
+.ob-editing-shortcut h1 { font-size:24px; line-height:1.3; margin:0 0 10px; }
+.ob-editing-shortcut .ob-shortcut-config { margin-top:0; }
+.ob-editing-shortcut .shortcut-panel { margin-top:0; padding:12px 14px; }
+.ob-editing-shortcut .shortcut-capture.rt-Button { margin:8px 0; min-height:42px; }
+.ob-editing-shortcut .shortcut-actions { margin-top:9px; }
+.ob-editing-shortcut .shortcut-status { margin-top:6px; }

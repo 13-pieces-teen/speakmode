@@ -138,6 +138,7 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
   const [notice, setNotice] = useState('');
   const changeRef = useRef<HTMLButtonElement>(null);
   const captureRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const returnFocus = useRef(false);
   const panelId = useId();
   const helpId = useId();
@@ -189,6 +190,12 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
       changeRef.current?.focus();
     }
   }, [editing, pending, unavailable]);
+
+  // Validation text and the selected chord can change the height after
+  // focus. Keep the confirmation row inside the scrollable guide pane.
+  useEffect(() => {
+    if (editing && !pending) panelRef.current?.scrollIntoView?.({block:'nearest'});
+  }, [editing, pending, error, candidate]);
 
   async function startEditing() {
     if (operation.current || unavailable) return;
@@ -282,9 +289,14 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
       setNotice('');
       return;
     }
-    setCandidate(result.value);
+    chooseCandidate(result.value);
+  }
+
+  function chooseCandidate(next: string) {
+    if (!captureReady || committed || operation.current || captureLease.current?.leaving) return;
+    setCandidate(next);
     setError('');
-    setNotice(`候选快捷键：${result.value}。确认后才会更新设置。`);
+    setNotice(`候选快捷键：${next}。确认后才会更新设置。`);
   }
 
   async function applyCandidate() {
@@ -376,11 +388,18 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
         <ResetIcon aria-hidden="true" />恢复{DEFAULT_SHORTCUT}
       </Button>}
     </div>
-    {editing && <section className="shortcut-panel" id={panelId} aria-label="更改录音快捷键">
+    {editing && <section ref={panelRef} className="shortcut-panel" id={panelId} aria-label="更改录音快捷键"
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.repeat) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelEditing();
+      }}>
       <p className="shortcut-help" id={helpId}>
-        {isMacOS?'按下右 Option、F2/F3/F6–F12，或 Control / Option / Command + 字母。':'按下右 Alt、F2/F3/F6–F12，或 Ctrl / Alt + 字母或空格，也可加 Shift。'}
-        在捕获区域按 Esc 取消，按 Tab 前往确认或取消按钮。
+        {isMacOS?'点“选择 Fn”，或按右 Option、F2/F3/F6–F12、Control / Option / Command + 字母。':'按下右 Alt、F2/F3/F6–F12，或 Ctrl / Alt + 字母或空格，也可加 Shift。'}
+        按 Esc 取消，Tab 切换按钮。
       </p>
+      <div className="shortcut-input-row">
       <Button ref={captureRef} type="button" size="2" variant="outline"
         className="shortcut-capture" aria-label="捕获新快捷键"
         aria-describedby={`${helpId} ${boundaryId}${error ? ` ${errorId}` : ''}`}
@@ -388,7 +407,14 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
         <KeyboardIcon aria-hidden="true" />
         {candidate ? <Kbd className="shortcut-candidate">{candidate}</Kbd> : <span>在此按下快捷键</span>}
       </Button>
-      <p className="shortcut-boundary" id={boundaryId}>确认后由桌面服务注册；失败时保留当前快捷键。</p>
+      {isMacOS && <Button type="button" size="2" variant={candidate === 'Fn' ? 'solid' : 'soft'}
+        className="shortcut-fn" aria-pressed={candidate === 'Fn'}
+        disabled={pending || !captureReady || committed || unavailable}
+        onClick={() => chooseCandidate('Fn')}>选择 Fn</Button>}
+      </div>
+      <p className="shortcut-boundary" id={boundaryId}>{isMacOS && candidate === 'Fn'
+        ? '轻按并松开 Fn / 🌐。若同时切换输入法或弹出表情，请在系统设置 → 键盘中将单按 Fn 设为“不执行任何操作”。'
+        : '确认后由桌面服务注册；失败时保留当前快捷键。'}</p>
       {error && <p className="shortcut-error" id={errorId} role="alert">{error}</p>}
       <div className="shortcut-actions">
         <Button type="button" size="2" variant="soft" color="gray" className="shortcut-cancel"

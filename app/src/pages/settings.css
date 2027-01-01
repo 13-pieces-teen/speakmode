@@ -298,6 +298,9 @@
 .shortcut-help, .shortcut-boundary, .shortcut-error, .shortcut-status { margin: 0; font-size: 12px; line-height: 1.8; }
 .shortcut-help, .shortcut-boundary { color: var(--sm-muted); }
 .shortcut-capture.rt-Button { display: flex; width: 100%; min-height: 58px; margin: 13px 0 10px; background: #fff; border: 1px dashed var(--sm-control-line); box-shadow: none; white-space: normal; }
+.shortcut-input-row { display:flex; gap:10px; align-items:center; min-width:0; }
+.shortcut-input-row .shortcut-capture.rt-Button { flex:1; min-width:0; }
+.shortcut-input-row .shortcut-fn.rt-Button { flex:none; min-height:40px; }
 .shortcut-capture:focus-visible { outline-offset: 2px; }
 .shortcut-candidate.rt-Kbd { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .shortcut-error { color: #a33737; margin-top: 10px; }
