@@ -109,6 +109,14 @@ impl ShortcutTap {
             return event.key == self.shortcut.key && event.is_key_down && !was_held
                 && match_mods && self.held.len() == 1;
         } else if event.changed_modifier.is_some() {
+            // Only a physical change to Fn can start or finish a standalone
+            // Fn tap. Other modifiers can carry the same flag on macOS.
+            #[cfg(target_os = "macos")]
+            if self.shortcut.modifiers == handy_keys::Modifiers::FN
+                && event.changed_modifier != Some(handy_keys::Modifiers::FN) {
+                self.reset();
+                return false;
+            }
             if event.is_key_down && match_mods && self.started.is_none() {
                 self.started = Some(now);
                 self.cancelled = !self.held.is_empty();
@@ -441,6 +449,45 @@ mod tests {
         KeyEvent { modifiers, key: Some(value), is_key_down: down, changed_modifier: None }
     }
     fn tap() -> ShortcutTap { ShortcutTap::new("alt_right".parse().unwrap(), Duration::from_secs(1)) }
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn standalone_fn_only_toggles_on_a_short_clean_release() {
+        use Modifiers as M;
+        let hotkey = parse_shortcut("fn").unwrap();
+        assert_eq!(hotkey.to_handy_string(), "fn");
+        let mut tap = ShortcutTap::new(hotkey, Duration::from_millis(400));
+        let down = modifier(M::FN, M::FN, true);
+        let up = modifier(M::empty(), M::FN, false);
+        let t = Instant::now();
+        let end = t + Duration::from_millis(100);
+        for _ in 0..2 {
+            assert!(tap.physical_gesture(down, t).is_none());
+            assert!(matches!(tap.physical_gesture(up, end), Some(HotkeyEvent::Toggle(_))));
+            assert!(tap.physical_gesture(up, end).is_none());
+        }
+        tap.physical_gesture(down, t);
+        assert!(tap.physical_gesture(up, t + Duration::from_secs(1)).is_none());
+        tap.physical_gesture(down, t);
+        tap.reset();
+        assert!(tap.physical_gesture(up, end).is_none());
+        for other in [Key::K, Key::F2] {
+            tap.physical_gesture(down, t);
+            tap.physical_gesture(key(other, M::FN, true), t);
+            tap.physical_gesture(key(other, M::FN, false), t);
+            assert!(tap.physical_gesture(up, end).is_none());
+        }
+        tap.physical_gesture(down, t);
+        tap.physical_gesture(KeyEvent { key: None, modifiers: M::FN, changed_modifier: None, is_key_down: true }, t);
+        assert!(tap.physical_gesture(up, end).is_none());
+        tap.physical_gesture(down, t);
+        tap.physical_gesture(modifier(M::SHIFT_LEFT | M::FN, M::SHIFT_LEFT, true), t);
+        tap.physical_gesture(modifier(M::FN, M::SHIFT_LEFT, false), t);
+        assert!(tap.physical_gesture(up, end).is_none());
+        // Fn flags on other keys must not start a standalone gesture.
+        tap.physical_gesture(modifier(M::FN, M::SHIFT_LEFT, true), t);
+        assert!(tap.physical_gesture(up, end).is_none());
+    }
+
     #[test]
     fn command_shortcuts_accept_only_fresh_exact_physical_chords() {
         use Modifiers as M;

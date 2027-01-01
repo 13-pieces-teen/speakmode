@@ -83,6 +83,9 @@ The local handy-keys changes in `src/listener.rs` and
 `src/platform/macos/listener.rs` expose a monotonic event-tap reset epoch and
 filter SpeakMode-tagged synthetic paste events. After a tap reset, the wrapper
 discards pending gestures so a reconciled release cannot start another recording.
+For standalone Fn, the Mac listener now uses the post-event Fn flag on
+the physical Fn keycode. Unmapped key downs and system-defined events
+during a physical Fn press cancel the pending tap without blocking macOS.
 The MIT license and original attribution remain unchanged. Windows hook code
 and its standalone Alt/Win masking policy were not changed by this port.
 

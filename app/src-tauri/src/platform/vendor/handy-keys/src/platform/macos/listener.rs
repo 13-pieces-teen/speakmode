@@ -162,6 +162,10 @@ struct CallbackCtx {
     reset_epoch: Arc<AtomicU64>,
 }
 
+// AppKit reports media controls as system-defined events. A chord must
+// cancel the pending Fn tap, but its normal macOS action must still pass.
+const SYSTEM_DEFINED: CGEventType = CGEventType(objc2_app_kit::NSEventType::SystemDefined.0 as u32);
+
 /// The callback function for the event tap
 ///
 /// Returns NULL to block the event, or the event pointer to pass it through.
@@ -209,6 +213,14 @@ unsafe extern "C-unwind" fn event_tap_callback(
     let mut should_block = false;
 
     if let Ok(mut state) = ctx.state.lock() {
+        if event_type == SYSTEM_DEFINED {
+            if state.current_modifiers.contains(Modifiers::FN) {
+                let _ = state.event_sender.send(KeyEvent {
+                    modifiers: state.current_modifiers, key: None, is_key_down: true, changed_modifier: None,
+                });
+            }
+            return event.as_ptr();
+        }
         // Reconcile tracked modifiers against OS flags for non-FlagsChanged events.
         // On FlagsChanged, flags reflect the state *after* the current change, so
         // reconciling would fight with the toggle logic.
@@ -232,11 +244,14 @@ unsafe extern "C-unwind" fn event_tap_callback(
 
                 let key = keycode_to_key(keycode);
 
-                // Skip keycodes we can't map (e.g. special function keys like
-                // Mission Control's 0xA0, or the Globe key's configured action).
-                // A key-less KeyEvent carries no usable information, and the
-                // Windows/Linux backends already emit mapped keys only.
+                // An unmapped key (e.g. Mission Control) is still part of a
+                // chord. Only notify the tap policy while physical Fn is down.
                 if key.is_none() {
+                    if state.current_modifiers.contains(Modifiers::FN) {
+                        let _ = state.event_sender.send(KeyEvent {
+                            modifiers, key: None, is_key_down: true, changed_modifier: None,
+                        });
+                    }
                     return event.as_ptr();
                 }
 
@@ -299,15 +314,15 @@ unsafe extern "C-unwind" fn event_tap_callback(
                         changed_modifier: None,
                     });
                 } else if let Some(modifier_bit) = changed_modifier {
-                    // Regular modifier key — use keycode to toggle the specific bit
-                    let was_set = state.current_modifiers.contains(modifier_bit);
-                    let is_key_down = !was_set;
-
-                    if is_key_down {
-                        state.current_modifiers |= modifier_bit;
+                    // Only Fn has a side-independent keycode. Use its post-event
+                    // flag instead of flipping a stale bit after a lost release.
+                    // Never infer physical Fn solely from an arrow's flags.
+                    let is_key_down = if modifier_bit == Modifiers::FN {
+                        flags_have_fn(flags)
                     } else {
-                        state.current_modifiers &= !modifier_bit;
-                    }
+                        !state.current_modifiers.contains(modifier_bit)
+                    };
+                    state.current_modifiers.set(modifier_bit, is_key_down);
 
                     // Re-derive modifiers after update (include FN from flags)
                     let new_modifiers = if flags_have_fn(flags) {
@@ -327,28 +342,6 @@ unsafe extern "C-unwind" fn event_tap_callback(
                         is_key_down,
                         changed_modifier,
                     });
-                } else if keycode == 0x3F {
-                    // FN key itself — tracked via flags, not keycode state
-                    let had_fn = modifiers.contains(Modifiers::FN);
-                    let has_fn = flags_have_fn(flags);
-                    if had_fn != has_fn {
-                        let new_modifiers = if has_fn {
-                            state.current_modifiers | Modifiers::FN
-                        } else {
-                            state.current_modifiers & !Modifiers::FN
-                        };
-
-                        if has_fn {
-                            should_block = state.should_block(new_modifiers, None);
-                        }
-
-                        let _ = state.event_sender.send(KeyEvent {
-                            modifiers: new_modifiers,
-                            key: None,
-                            is_key_down: has_fn,
-                            changed_modifier: Some(Modifiers::FN),
-                        });
-                    }
                 }
             }
             // Mouse button events
@@ -456,6 +449,7 @@ fn run_event_tap(
     let event_mask: CGEventMask = (1 << CGEventType::KeyDown.0)
         | (1 << CGEventType::KeyUp.0)
         | (1 << CGEventType::FlagsChanged.0)
+        | (1 << SYSTEM_DEFINED.0)
         // Mouse buttons
         | (1 << CGEventType::LeftMouseDown.0)
         | (1 << CGEventType::LeftMouseUp.0)
@@ -706,6 +700,44 @@ mod tests {
         assert_eq!(ctx.reset_epoch.load(Ordering::Acquire), 1);
         deliver_tap_disabled(&ctx, CGEventType::TapDisabledByUserInput);
         assert_eq!(ctx.reset_epoch.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn speakmode_fn_uses_flags_after_missing_release_and_cancels_other_keys() {
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(Mutex::new(ListenerState::new(tx, None)));
+        let ctx = CallbackCtx { state, tap: Cell::new(None), reset_epoch: Arc::new(AtomicU64::new(0)) };
+        let send = |kind, code, flags| {
+            // Only call our decoder. Never post a keyboard event to the desktop.
+            let e = CGEvent::new_keyboard_event(None, code, true).unwrap();
+            CGEvent::set_type(Some(&e), kind);
+            CGEvent::set_flags(Some(&e), flags);
+            if kind != CGEventType(14) {
+                assert_eq!(CGEvent::integer_value_field(Some(&e), CGEventField::KeyboardEventKeycode), i64::from(code));
+            }
+            let returned = unsafe { event_tap_callback(std::ptr::null_mut(), kind,
+                NonNull::from(&*e), &ctx as *const CallbackCtx as *mut c_void) };
+            assert_eq!(returned, NonNull::from(&*e).as_ptr());
+        };
+        let flag = CGEventFlags::MaskSecondaryFn;
+        let empty = CGEventFlags::empty();
+        for held in [true, true, false, false, true] {
+            send(CGEventType::FlagsChanged, 0x3f, if held { flag } else { empty });
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event.changed_modifier, Some(Modifiers::FN));
+            assert_eq!(event.is_key_down, held);
+            assert_eq!(event.modifiers.contains(Modifiers::FN), held);
+        }
+        for (kind,code) in [(CGEventType::KeyDown,0xa0),(CGEventType(14),0)] {
+            send(kind, code, flag);
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event.key, None);
+            assert_eq!(event.changed_modifier, None);
+        }
+        send(CGEventType::FlagsChanged, 0x3f, empty);
+        assert!(!rx.try_recv().unwrap().is_key_down);
+        send(CGEventType(14), 0, empty);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
