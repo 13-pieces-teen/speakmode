@@ -4,6 +4,7 @@ import {useDesktop} from '../services/DesktopProvider';
 import {errorMessage} from '../services/bridge';
 import {MicrophoneIcon} from '../components/VoiceMark';
 import {WindowChrome} from '../components/WindowChrome';
+import {MacPermissions} from '../components/MacPermissions';
 import {ProviderSettings} from '../components/ProviderSettings';
 import {ShortcutEditor} from '../components/ShortcutEditor';
 import {shortcutCanonical, shortcutLabel} from '../preferences';
@@ -126,9 +127,9 @@ export function OnboardingFlow({state}:{state:OnboardingState}) {
       <section className="ob-guide" aria-labelledby="ob-heading">
         <div className="ob-top"><button type="button" className={`ob-quiet${!previous ? ' ob-hidden' : ''}`} disabled={busy || unsaved || !previous} onClick={event => previous && move(previous,event.detail === 0)}><ArrowLeftIcon/>返回</button><span className="ob-count">{String(index + 1).padStart(2,'0')} <span>/ {String(onboardingSteps.length).padStart(2,'0')}</span></span></div>
         <div className="ob-instructions" ref={instructions}>
-        <div key={step} className={`ob-copy${noEnter ? ' ob-instant' : ''}`}>
+        <div key={step} className={`ob-copy${step === 'shortcut' && capturing ? ' ob-editing-shortcut' : ''}${noEnter ? ' ob-instant' : ''}`}>
           <span className="ob-eyebrow">{label.eyebrow}</span>
-          <h1 ref={heading} id="ob-heading" tabIndex={-1}>{output
+          <h1 ref={heading} id="ob-heading" tabIndex={-1}>{step === 'shortcut' && capturing ? '更改录音快捷键' : output
             ? original ? <>已保留原文，<br/><span>可以重试整理。</span></> : <>对照原文，<br/><span>核对一下结果。</span></>
             : label.title}</h1>
           <p className="ob-description">{output
@@ -195,6 +196,7 @@ export function OnboardingFlow({state}:{state:OnboardingState}) {
           {step === 'setup' && <div className="ob-setup-card">
             <div className="ob-card-heading"><MicrophoneIcon/><span>{canSetupContinue ? '设备与服务已设置' : '检查录音设置'}</span><span className="ob-badge">本机设置</span></div>
             <div className="ob-setup-scroll">
+              <MacPermissions/>
               <label className="ob-field" htmlFor="ob-microphone">录音麦克风
                 <select id="ob-microphone" value={desktop.preferences.microphoneId ?? ''} disabled={pending || desktop.devicesStatus !== 'ready'}
                   onChange={event => {

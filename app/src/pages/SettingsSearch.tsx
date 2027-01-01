@@ -1,3 +1,4 @@
+import { hasPrimaryModifier, primaryAria, primaryModifier } from '../platform';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowRightIcon, Cross2Icon, MagnifyingGlassIcon } from '@radix-ui/react-icons';
 import { Dialog } from '@radix-ui/themes';
@@ -114,8 +115,8 @@ export function SettingsSearch() {
   }
   useEffect(() => {
     function find(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || event.altKey ||
-          event.shiftKey || event.metaKey || event.key.toLowerCase() !== 'f') return;
+      if (event.defaultPrevented || event.isComposing || !hasPrimaryModifier(event) || event.altKey ||
+          event.shiftKey || event.key.toLowerCase() !== 'f') return;
       if (input.current) {
         event.preventDefault();
         input.current.select();
@@ -138,8 +139,8 @@ export function SettingsSearch() {
   }
   return <Dialog.Root open={open} onOpenChange={changeOpen}>
     <Dialog.Trigger>
-      <button type="button" className="settings-find" aria-label="查找设置" aria-keyshortcuts="Control+f">
-        <MagnifyingGlassIcon aria-hidden="true" /><span>查找设置</span><kbd aria-hidden="true">Ctrl F</kbd>
+      <button type="button" className="settings-find" aria-label="查找设置" aria-keyshortcuts={primaryAria + "+F"}>
+        <MagnifyingGlassIcon aria-hidden="true" /><span>查找设置</span><kbd aria-hidden="true">{primaryModifier} F</kbd>
       </button>
     </Dialog.Trigger>
     <Dialog.Content className="settings-search" maxWidth="480px" align="start"

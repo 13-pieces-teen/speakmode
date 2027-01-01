@@ -1,3 +1,4 @@
+import { hasPrimaryModifier, primaryAria, primaryModifier } from '../platform';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, IconButton, RadioCards, Select, TextArea, TextField } from '@radix-ui/themes';
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CheckCircledIcon, CopyIcon, Cross2Icon, FileTextIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, TrashIcon, UpdateIcon } from '@radix-ui/react-icons';
@@ -257,7 +258,7 @@ function ModeEditor({ initial, initialSample, records, isNew, onSave, onClose, o
   }
   return <div className="mode-editor" onKeyDown={event => {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey ||
-        !event.ctrlKey || event.key.toLowerCase() !== 's') return;
+        !hasPrimaryModifier(event) || event.key.toLowerCase() !== 's') return;
     event.preventDefault();
     if (!event.repeat && !leaving && !closePending) void save();
   }}>
@@ -265,7 +266,7 @@ function ModeEditor({ initial, initialSample, records, isNew, onSave, onClose, o
       <Button className="mode-back" variant="ghost" color="gray" disabled={saving} onClick={() => dirty ? setClosePending(true) : onClose()}><ArrowLeftIcon />返回快捷指令</Button>
       <div className="mode-inline-actions">
         {dirty && <span className="mode-dirty">尚未保存</span>}
-        <Button type="submit" form="mode-editor-form" disabled={!available || saving || changedElsewhere} aria-keyshortcuts="Control+S" title="保存指令 (Ctrl + S)">
+        <Button type="submit" form="mode-editor-form" disabled={!available || saving || changedElsewhere} aria-keyshortcuts={primaryAria + "+S"} title={`保存指令 (${primaryModifier} + S)`}>
           {saving ? <UpdateIcon className="mode-busy-icon" /> : <CheckIcon />}{saving ? '正在保存' : '保存指令'}
         </Button>
       </div>

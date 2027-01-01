@@ -1,3 +1,4 @@
+import { hasPrimaryModifier, primaryAria, primaryModifier } from '../platform';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {ClipboardEvent, KeyboardEvent as ReactKeyboardEvent} from 'react';
 import {AlertDialog, Button, Dialog, DropdownMenu, IconButton, TextArea, TextField} from '@radix-ui/themes';
@@ -158,7 +159,7 @@ export function DictionaryPage() {
     if (editor || deleteIntent || !searchInput.current) return;
     function find(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
-          !event.ctrlKey || event.key.toLowerCase() !== 'f' ||
+          !hasPrimaryModifier(event) || event.key.toLowerCase() !== 'f' ||
           document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       event.preventDefault();
       focusInView(searchInput.current);
@@ -346,7 +347,7 @@ export function DictionaryPage() {
       <section ref={library} className="dictionary-library" aria-labelledby="dictionary-list-title" aria-busy={loading || busy}>
         <div className="dictionary-list-toolbar">
           <h2 ref={listHeading} tabIndex={-1} id="dictionary-list-title" aria-live="polite" aria-atomic="true">{search ? '搜索结果' : '全部词条'}<span>{dictionary ? filtered.length : '—'}</span></h2>
-          <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" aria-keyshortcuts="Control+F" aria-description="按向下键进入结果，用方向键选词。没有结果时按回车添加。" value={query} placeholder="搜索词条" onChange={event => {showFirstRow(); setQuery(event.target.value);}}
+          <TextField.Root className="dictionary-search" ref={searchInput} aria-label="搜索词条" aria-keyshortcuts={primaryAria + "+F"} aria-description="按向下键进入结果，用方向键选词。没有结果时按回车添加。" value={query} placeholder="搜索词条" onChange={event => {showFirstRow(); setQuery(event.target.value);}}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Escape' && query) {event.preventDefault(); showFirstRow(); setQuery('');}
@@ -359,7 +360,7 @@ export function DictionaryPage() {
               }
             }}>
             <TextField.Slot><MagnifyingGlassIcon/></TextField.Slot>
-            {!query && <TextField.Slot side="right"><kbd aria-hidden="true">Ctrl + F</kbd></TextField.Slot>}
+            {!query && <TextField.Slot side="right"><kbd aria-hidden="true">{primaryModifier} + F</kbd></TextField.Slot>}
             {query && <TextField.Slot side="right"><IconButton size="1" variant="ghost" color="gray" aria-label="清除搜索" onClick={() => {showFirstRow(); setQuery(''); focusAfterRender(() => searchInput.current);}}><Cross2Icon/></IconButton></TextField.Slot>}
           </TextField.Root>
           {dictionary && <DropdownMenu.Root>
@@ -451,7 +452,7 @@ export function DictionaryPage() {
           <Dialog.Title>{editor.kind === 'bulk' ? '批量添加' : editor.id ? '编辑词条' : '添加到词典'}</Dialog.Title>
           <Dialog.Description className="dictionary-dialog-description">{editorDescription}</Dialog.Description>
           <form noValidate onSubmit={event => {event.preventDefault(); void save().catch(() => {});}} onKeyDown={event => {
-            if (event.target === bulkInput.current && event.ctrlKey && event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            if (event.target === bulkInput.current && hasPrimaryModifier(event) && event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
               if (!busy && editor.text.trim()) event.currentTarget.requestSubmit();
             }
@@ -467,7 +468,7 @@ export function DictionaryPage() {
                 onChange={event => {setEditor({...editor, text: event.target.value}); setTriedSave(false); setActionError('');}}/>
             )}
             <div className="dictionary-field-meta">
-              <p id="dictionary-field-help">{editor.kind === 'bulk' ? 'Ctrl + Enter 整批保存' : '保留原有拼写与大小写。'}</p>
+              <p id="dictionary-field-help">{editor.kind === 'bulk' ? `${primaryModifier} + Enter 整批保存` : '保留原有拼写与大小写。'}</p>
               <span>{editor.kind === 'bulk' ? batch.terms.length + ' / ' + dictionaryLimits.entries + ' 行' : Array.from(editor.text.trim()).length + ' / ' + dictionaryLimits.termScalars}</span>
             </div>
             {showValidation && <p id="dictionary-field-error" className="dictionary-field-error" role="alert">{validation}</p>}

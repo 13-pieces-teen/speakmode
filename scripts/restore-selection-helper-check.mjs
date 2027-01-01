@@ -80,7 +80,10 @@ export const PersonalizationReference='personalizationReference',ConfirmedContex
 export const InfoCircledIcon='icon',ArrowLeftIcon='icon',ChevronDownIcon='icon',ChevronUpIcon='icon',ClockIcon='icon',TimerIcon='icon',Pencil2Icon='icon',ReaderIcon='icon',ResetIcon='icon',TrashIcon='icon';
 export const Fragment='fragment',element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
 `);
+const platformSource=await readFile(root+'/app/src/platform.ts','utf8');
+await writeFile(out+'/platform.mjs',ts.transpileModule(platformSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
 const imports=new Map([
+ ['../platform',pathToFileURL(out+'/platform.mjs').href],
  ['./restoreSelection',pathToFileURL(helperPath).href],
  ...['react','@radix-ui/themes','@radix-ui/react-icons','../model','./ui','./HistoryReader','./CopyAction','./TermCorrectionPanel','./CandidateComparison','./PersonalizationReference','./ConfirmedContextEditor','./focusInView','../hooks/useModes','../modes','../hooks/useDictations','../services/DesktopProvider','../services/bridge','./NavigationGuard'].map(name=>[name,pathToFileURL(stubsPath).href]),
 ]);

@@ -31,7 +31,10 @@ export const EmptyStateNote='empty-state-note',DownloadIcon='svg',CheckIcon='svg
 export const Fragment='fragment',element=(type,props,...children)=>({type,props:{...props,children:children.length===1?children[0]:children}});
 `);
 const source=await readFile(root+'/app/src/pages/DictionaryPage.tsx','utf8');
+const platformSource=await readFile(root+'/app/src/platform.ts','utf8');
+await writeFile(out+'/platform.mjs',ts.transpileModule(platformSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
 const imports=new Map([
+ ['../platform',pathToFileURL(out+'/platform.mjs').href],
  ['../dictionary',pathToFileURL(out+'/dictionary.mjs').href],
  ...['react','@radix-ui/themes','@radix-ui/react-icons','../services/DesktopProvider','../services/bridge','../components/NavigationGuard','../components/focusInView','../components/EmptyStateNote'].map(name=>[name,pathToFileURL(stubPath).href])
 ]);

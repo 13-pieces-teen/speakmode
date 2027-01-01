@@ -1,10 +1,12 @@
+import {isMacOS} from '../platform';
+import {readMacShortcut} from '../macosShortcut';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Button, Kbd } from '@radix-ui/themes';
 import { CheckIcon, KeyboardIcon, Pencil1Icon, ResetIcon } from '@radix-ui/react-icons';
 import { useDesktop } from '../services/DesktopProvider';
 import { errorMessage } from '../services/bridge';
 
-const DEFAULT_SHORTCUT = '右 Alt';
+const DEFAULT_SHORTCUT = isMacOS?'右 Option':'右 Alt';
 const FUNCTION_KEYS = new Set(['F2', 'F3', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12']);
 const RESERVED_CTRL_LETTERS = new Set(['C', 'V', 'X', 'Z', 'A', 'F', 'R', 'W', 'T', 'N', 'L']);
 
@@ -61,6 +63,7 @@ function abandonCapture(command: CaptureCommand, lease: CaptureLease) {
 }
 
 function readShortcut(event: KeyboardEvent<HTMLButtonElement>): ShortcutResult {
+  if(isMacOS)return readMacShortcut(event);
   const { key, code, ctrlKey, altKey, shiftKey, metaKey } = event;
   if (metaKey || key === 'Meta' || code === 'MetaLeft' || code === 'MetaRight') {
     return { error: '不能使用 Win 键，请选择其他快捷键。' };
@@ -135,6 +138,7 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
   const [notice, setNotice] = useState('');
   const changeRef = useRef<HTMLButtonElement>(null);
   const captureRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const returnFocus = useRef(false);
   const panelId = useId();
   const helpId = useId();
@@ -186,6 +190,12 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
       changeRef.current?.focus();
     }
   }, [editing, pending, unavailable]);
+
+  // Validation text and the selected chord can change the height after
+  // focus. Keep the confirmation row inside the scrollable guide pane.
+  useEffect(() => {
+    if (editing && !pending) panelRef.current?.scrollIntoView?.({block:'nearest'});
+  }, [editing, pending, error, candidate]);
 
   async function startEditing() {
     if (operation.current || unavailable) return;
@@ -279,9 +289,14 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
       setNotice('');
       return;
     }
-    setCandidate(result.value);
+    chooseCandidate(result.value);
+  }
+
+  function chooseCandidate(next: string) {
+    if (!captureReady || committed || operation.current || captureLease.current?.leaving) return;
+    setCandidate(next);
     setError('');
-    setNotice(`候选快捷键：${result.value}。确认后才会更新设置。`);
+    setNotice(`候选快捷键：${next}。确认后才会更新设置。`);
   }
 
   async function applyCandidate() {
@@ -337,7 +352,7 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
         try {
           await closeEditor('', lease);
           if (mounted.current && !captureLease.current) {
-            if (saved) setNotice('录音快捷键已恢复为右 Alt。');
+            if (saved) setNotice(`录音快捷键已恢复为${DEFAULT_SHORTCUT}。`);
             else if (failure) setError(failure);
             else if (lease.leaving) setNotice('已取消恢复，当前快捷键保持不变。');
           }
@@ -348,7 +363,7 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
             setCommitted(saved);
             setNotice('');
             setError(saved
-              ? '录音快捷键已恢复为右 Alt，但退出按键捕获未成功。请重试退出，恢复录音快捷键。'
+              ? `录音快捷键已恢复为${DEFAULT_SHORTCUT}，但退出按键捕获未成功。请重试退出，恢复录音快捷键。`
               : `${failure ? `${failure}；` : ''}未能确认已退出按键捕获，录音快捷键暂时停用。请重试退出。`);
           }
         }
@@ -370,22 +385,36 @@ export function ShortcutEditor({ value, onChange, onCaptureChange, disabled = fa
       </Button>
       {!editing && value !== DEFAULT_SHORTCUT && <Button type="button" size="2"
         variant="ghost" color="gray" className="shortcut-reset" disabled={pending || unavailable} onClick={() => void restoreDefault()}>
-        <ResetIcon aria-hidden="true" />恢复右 Alt
+        <ResetIcon aria-hidden="true" />恢复{DEFAULT_SHORTCUT}
       </Button>}
     </div>
-    {editing && <section className="shortcut-panel" id={panelId} aria-label="更改录音快捷键">
+    {editing && <section ref={panelRef} className="shortcut-panel" id={panelId} aria-label="更改录音快捷键"
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.repeat) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelEditing();
+      }}>
       <p className="shortcut-help" id={helpId}>
-        按下右 Alt、F2/F3/F6–F12，或 Ctrl / Alt + 字母或空格，也可加 Shift。
-        在捕获区域按 Esc 取消，按 Tab 前往确认或取消按钮。
+        {isMacOS?'点“选择 Fn”，或按右 Option、F2/F3/F6–F12、Control / Option / Command + 字母。':'按下右 Alt、F2/F3/F6–F12，或 Ctrl / Alt + 字母或空格，也可加 Shift。'}
+        按 Esc 取消，Tab 切换按钮。
       </p>
-      <Button ref={captureRef} type="button" size="2" variant="outline"
-        className="shortcut-capture" aria-label="捕获新快捷键"
-        aria-describedby={`${helpId} ${boundaryId}${error ? ` ${errorId}` : ''}`}
-        disabled={pending || !captureReady || committed} onKeyDown={capture}>
-        <KeyboardIcon aria-hidden="true" />
-        {candidate ? <Kbd className="shortcut-candidate">{candidate}</Kbd> : <span>在此按下快捷键</span>}
-      </Button>
-      <p className="shortcut-boundary" id={boundaryId}>确认后由桌面服务注册；失败时保留当前快捷键。</p>
+      <div className="shortcut-input-row">
+        <Button ref={captureRef} type="button" size="2" variant="outline"
+          className="shortcut-capture" aria-label="捕获新快捷键"
+          aria-describedby={`${helpId} ${boundaryId}${error ? ` ${errorId}` : ''}`}
+          disabled={pending || !captureReady || committed} onKeyDown={capture}>
+          <KeyboardIcon aria-hidden="true" />
+          {candidate ? <Kbd className="shortcut-candidate">{candidate}</Kbd> : <span>在此按下快捷键</span>}
+        </Button>
+        {isMacOS && <Button type="button" size="2" variant={candidate === 'Fn' ? 'solid' : 'soft'}
+          className="shortcut-fn" aria-pressed={candidate === 'Fn'}
+          disabled={pending || !captureReady || committed || unavailable}
+          onClick={() => chooseCandidate('Fn')}>选择 Fn</Button>}
+      </div>
+      <p className="shortcut-boundary" id={boundaryId}>{isMacOS && candidate === 'Fn'
+        ? '轻按并松开 Fn / 🌐。若同时切换输入法或弹出表情，请在系统设置 → 键盘中将单按 Fn 设为“不执行任何操作”。'
+        : '确认后由桌面服务注册；失败时保留当前快捷键。'}</p>
       {error && <p className="shortcut-error" id={errorId} role="alert">{error}</p>}
       <div className="shortcut-actions">
         <Button type="button" size="2" variant="soft" color="gray" className="shortcut-cancel"

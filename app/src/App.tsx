@@ -12,6 +12,7 @@ import {errorMessage} from './services/bridge';
 import {SessionRecovery} from './components/SessionRecovery';
 import {focusInView,focusSection} from './components/focusInView';
 import {RetainedRecovery} from './components/RetainedRecovery';
+import {MacPermissions} from './components/MacPermissions';
 import {WindowChrome} from './components/WindowChrome';
 import type {SettingsPageProps} from './pages/SettingsPage';
 
@@ -108,6 +109,7 @@ function AppContent(){
  const preparingGuide=desktop.status==='ready'&&desktop.onboarding?.progress.autoShow&&!desktop.onboarding.active&&!error&&!desktop.error;
  if(desktop.available&&(desktop.status==='loading'||preparingGuide))return <div className="onboarding-loading"><WindowChrome available/><p role="status">正在连接 SpeakMode…</p></div>;
  return <AppShell view={view} onNavigate={navigate} starting={starting} onRecorder={startRecording}>
+  <MacPermissions/>
   {desktop.status==='ready'&&!desktop.provider.configured&&view!=='settings'&&view!=='home'&&view!=='personalization'&&<div className="environment-banner"><div><strong>先配置云端服务</strong><p>选择语音识别与文字整理服务，保存对应的 API Key 后即可开始口述。</p></div><Button variant="soft" onClick={()=>navigate('provider')}>前往设置</Button></div>}
   {(error||desktop.error)&&<div role="alert" className="environment-banner environment-error"><p>{error||desktop.error}</p><Button variant="soft" color="gray" onClick={()=>{setError('');void desktop.refresh();}}>重新读取</Button></div>}
   {desktop.available&&<SessionRecovery onOpen={openRecord} panelRef={recoveryPanel}/>}
