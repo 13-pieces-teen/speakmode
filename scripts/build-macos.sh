@@ -17,7 +17,10 @@ case "$speak_task" in
  Test)
   cargo test --locked --manifest-path src-tauri/Cargo.toml --features desktop --lib "${speak_target_args[@]}" -- --test-threads=4
   cd "$speak_root"
-  for speak_check in scripts/*-helper-check.mjs scripts/*-component-check.mjs scripts/live-level-check.mjs scripts/macos-ui-check.mjs; do node "$speak_check"; done
+  for speak_check in scripts/*-check.mjs; do
+   echo "Checking $speak_check"
+   node "$speak_check"
+  done
   ;;
  Package) node node_modules/@tauri-apps/cli/tauri.js build "${speak_target_args[@]}" ;;
 esac
